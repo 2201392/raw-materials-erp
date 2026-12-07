@@ -10,22 +10,28 @@ export interface Customer {
   id: string;
   code: string;
   name: string;
-  phone?: string;
+  contactPerson?: string;
+  phone: string;
+  email?: string;
   address?: string;
+  createdAt?: string;
   balance: number;
   status: 'active' | 'inactive';
-  isDemoData: boolean;
+  isDemoData?: boolean;
 }
 
 export interface Supplier {
   id: string;
   code: string;
   name: string;
-  phone?: string;
+  contactPerson?: string;
+  phone: string;
+  email?: string;
   address?: string;
+  createdAt?: string;
   balance: number;
   status: 'active' | 'inactive';
-  isDemoData: boolean;
+  isDemoData?: boolean;
 }
 
 export interface DashboardMetrics {

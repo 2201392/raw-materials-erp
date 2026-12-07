@@ -97,7 +97,7 @@ export function Topbar() {
 
   async function handleResetData() {
     if (resetting) return;
-    if (!window.confirm('هل أنت متأكد من تصفير جميع العملاء والموردين والمخازن؟')) return;
+    if (!window.confirm('هل أنت متأكد من تصفير جميع البيانات؟')) return;
     try {
       setResetting(true);
       await systemResetService.resetAll();
