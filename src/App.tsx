@@ -8,6 +8,9 @@ import { DashboardPage } from './modules/dashboard/DashboardPage';
 import { CustomersPage } from './modules/customers/CustomersPage';
 import { SuppliersPage } from './modules/suppliers/SuppliersPage';
 import { WarehousesPage } from './modules/warehouses/WarehousesPage';
+import { EmployeesPage } from './modules/employees/EmployeesPage';
+import { InventoryPage } from './modules/inventory/InventoryPage';
+import { SalesInvoicesPage } from './modules/sales/SalesInvoicesPage';
 import { ActivationCenterPage } from './modules/activation-center/ActivationCenterPage';
 
 type ViewKey = ModuleKey | 'activationCenter';
@@ -17,6 +20,9 @@ const PHASE1_PAGES: Partial<Record<ModuleKey, () => JSX.Element>> = {
   customers: CustomersPage,
   suppliers: SuppliersPage,
   warehouses: WarehousesPage,
+  employees: EmployeesPage,
+  inventoryManagement: InventoryPage,
+  salesInvoices: SalesInvoicesPage,
 };
 
 function moduleLabel(key: ModuleKey): string {

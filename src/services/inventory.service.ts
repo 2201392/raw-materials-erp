@@ -42,6 +42,46 @@ export interface CustomerSaleRow {
   items: { productName: string; warehouseName: string; quantity: number; unitPrice: number }[];
 }
 
+export interface GlobalStockRow {
+  warehouseId: string;
+  warehouseName: string;
+  productId: string;
+  productCode: string;
+  productName: string;
+  unit: string;
+  quantity: number;
+  averageCost: number;
+  totalValue: number;
+}
+
+export interface StockMovementRow {
+  id: string;
+  movementType: string;
+  warehouseName: string;
+  productName: string;
+  quantity: number;
+  unitCost: number;
+  refType: string;
+  createdAt: string;
+}
+
+export interface SalesInvoiceFullRow {
+  id: string;
+  invoiceNumber: string;
+  invoiceDate: string;
+  customerId: string;
+  customerName: string;
+  grandTotal: number;
+  paidTotal: number;
+  isDirect: boolean;
+  items: {
+    productName: string;
+    warehouseName: string;
+    quantity: number;
+    unitPrice: number;
+  }[];
+}
+
 function db() {
   if (!isRealMode || !supabase) throw new Error('Supabase غير مفعّل');
   return supabase;
@@ -56,6 +96,119 @@ export const inventoryService = {
       code: String(u.code),
       nameAr: String(u.name_ar),
     }));
+  },
+
+  async allStockBalances(): Promise<GlobalStockRow[]> {
+    const { data, error } = await db()
+      .from('stock_balances')
+      .select(
+        'warehouse_id, product_id, quantity_base_unit, average_cost, warehouses(name), products(product_code, name, units(name_ar))'
+      )
+      .gt('quantity_base_unit', 0);
+    if (error) throw error;
+
+    return (data ?? []).map((row) => {
+      const wh = Array.isArray(row.warehouses) ? row.warehouses[0] : row.warehouses;
+      const prod = (Array.isArray(row.products) ? row.products[0] : row.products) as {
+        product_code?: string;
+        name?: string;
+        units?: { name_ar?: string } | { name_ar?: string }[];
+      } | null;
+      const unitObj = Array.isArray(prod?.units) ? prod?.units[0] : prod?.units;
+      const qty = Number(row.quantity_base_unit) || 0;
+      const avg = Number(row.average_cost) || 0;
+      return {
+        warehouseId: String(row.warehouse_id),
+        warehouseName: String((wh as { name?: string } | null)?.name ?? ''),
+        productId: String(row.product_id),
+        productCode: String(prod?.product_code ?? ''),
+        productName: String(prod?.name ?? ''),
+        unit: String(unitObj?.name_ar ?? 'كجم'),
+        quantity: qty,
+        averageCost: avg,
+        totalValue: qty * avg,
+      };
+    });
+  },
+
+  async recentMovements(): Promise<StockMovementRow[]> {
+    const { data, error } = await db()
+      .from('stock_movements')
+      .select('id, movement_type, quantity_base_unit, unit_cost, reference_document_type, created_at, warehouses(name), products(name)')
+      .order('created_at', { ascending: false })
+      .limit(50);
+    if (error) throw error;
+
+    return (data ?? []).map((m) => {
+      const wh = Array.isArray(m.warehouses) ? m.warehouses[0] : m.warehouses;
+      const prod = Array.isArray(m.products) ? m.products[0] : m.products;
+      return {
+        id: String(m.id),
+        movementType: String(m.movement_type),
+        warehouseName: String((wh as { name?: string } | null)?.name ?? ''),
+        productName: String((prod as { name?: string } | null)?.name ?? ''),
+        quantity: Number(m.quantity_base_unit) || 0,
+        unitCost: Number(m.unit_cost) || 0,
+        refType: String(m.reference_document_type ?? ''),
+        createdAt: String(m.created_at),
+      };
+    });
+  },
+
+  async listSalesInvoices(): Promise<SalesInvoiceFullRow[]> {
+    const { data, error } = await db()
+      .from('sales_invoices')
+      .select(
+        'id, invoice_number, invoice_date, customer_id, grand_total, paid_total, customers(name), sales_invoice_items(quantity_base_unit, unit_price, products(name), warehouses(name))'
+      )
+      .eq('status', 'approved')
+      .order('created_at', { ascending: false });
+    if (error) throw error;
+
+    return (data ?? []).map((inv) => {
+      const invNum = String(inv.invoice_number);
+      const cust = Array.isArray(inv.customers) ? inv.customers[0] : inv.customers;
+      const rawItems = Array.isArray(inv.sales_invoice_items) ? inv.sales_invoice_items : [];
+      return {
+        id: String(inv.id),
+        invoiceNumber: invNum,
+        invoiceDate: String(inv.invoice_date),
+        customerId: String(inv.customer_id),
+        customerName: String((cust as { name?: string } | null)?.name ?? ''),
+        grandTotal: Number(inv.grand_total) || 0,
+        paidTotal: Number(inv.paid_total) || 0,
+        isDirect: invNum.startsWith('SINV-DS-'),
+        items: rawItems.map((it) => {
+          const prod = Array.isArray(it.products) ? it.products[0] : it.products;
+          const wh = Array.isArray(it.warehouses) ? it.warehouses[0] : it.warehouses;
+          return {
+            productName: String((prod as { name?: string } | null)?.name ?? ''),
+            warehouseName: String((wh as { name?: string } | null)?.name ?? ''),
+            quantity: Number(it.quantity_base_unit) || 0,
+            unitPrice: Number(it.unit_price) || 0,
+          };
+        }),
+      };
+    });
+  },
+
+  async createSalesInvoice(input: {
+    customerId: string;
+    warehouseId: string;
+    productId: string;
+    qty: number;
+    unitPrice: number;
+    paidAmount?: number;
+  }): Promise<void> {
+    const { error } = await db().rpc('post_sales_invoice', {
+      p_customer_id: input.customerId,
+      p_warehouse_id: input.warehouseId,
+      p_product_id: input.productId,
+      p_qty: input.qty,
+      p_unit_price: input.unitPrice,
+      p_paid_amount: input.paidAmount ?? 0,
+    });
+    if (error) throw error;
   },
 
   async listProducts(): Promise<ProductOption[]> {
