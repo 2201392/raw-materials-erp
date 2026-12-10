@@ -1,6 +1,13 @@
 import { supabase } from '../lib/supabaseClient';
 import { isRealMode } from '../lib/runtimeMode';
 
+export interface EmployeeLoanRow {
+  id: string;
+  amount: number;
+  startedAt: string;
+  status: string;
+}
+
 export interface Employee {
   id: string;
   code: string;
@@ -10,6 +17,7 @@ export interface Employee {
   jobTitle: string;
   employmentDate: string;
   basicSalary: number;
+  totalLoans: number;
   status: 'active' | 'inactive';
   createdAt: string;
 }
@@ -19,7 +27,7 @@ function db() {
   return supabase;
 }
 
-function normalizeEmployee(row: Record<string, unknown>): Employee {
+function normalizeEmployee(row: Record<string, unknown>, totalLoans = 0): Employee {
   return {
     id: String(row.id ?? ''),
     code: String(row.employee_code ?? ''),
@@ -29,6 +37,7 @@ function normalizeEmployee(row: Record<string, unknown>): Employee {
     jobTitle: String(row.job_title ?? ''),
     employmentDate: String(row.employment_date ?? ''),
     basicSalary: Number(row.basic_salary ?? 0) || 0,
+    totalLoans,
     status: row.employment_status === 'inactive' ? 'inactive' : 'active',
     createdAt: String(row.created_at ?? ''),
   };
@@ -36,9 +45,24 @@ function normalizeEmployee(row: Record<string, unknown>): Employee {
 
 export const employeesService = {
   async list(): Promise<Employee[]> {
-    const { data, error } = await db().from('employees').select('*').order('created_at');
+    const [{ data, error }, { data: loans, error: loanErr }] = await Promise.all([
+      db().from('employees').select('*').order('created_at'),
+      db().from('employee_loans').select('employee_id, principal_amount').eq('status', 'active'),
+    ]);
     if (error) throw error;
-    return (data ?? []).map((r) => normalizeEmployee(r as Record<string, unknown>));
+    if (loanErr) throw loanErr;
+
+    const loansByEmp = new Map<string, number>();
+    for (const l of loans ?? []) {
+      const eid = String((l as { employee_id?: string }).employee_id ?? '');
+      const amt = Number((l as { principal_amount?: number }).principal_amount) || 0;
+      loansByEmp.set(eid, (loansByEmp.get(eid) ?? 0) + amt);
+    }
+
+    return (data ?? []).map((r) => {
+      const row = r as Record<string, unknown>;
+      return normalizeEmployee(row, loansByEmp.get(String(row.id ?? '')) ?? 0);
+    });
   },
 
   async create(input: {
@@ -90,6 +114,35 @@ export const employeesService = {
     if (patch.status !== undefined) payload.employment_status = patch.status;
 
     const { error } = await db().from('employees').update(payload).eq('id', id);
+    if (error) throw error;
+  },
+
+  async listLoans(employeeId: string): Promise<EmployeeLoanRow[]> {
+    const { data, error } = await db()
+      .from('employee_loans')
+      .select('id, principal_amount, started_at, status')
+      .eq('employee_id', employeeId)
+      .order('started_at', { ascending: false });
+    if (error) throw error;
+    return (data ?? []).map((r) => ({
+      id: String(r.id),
+      amount: Number(r.principal_amount) || 0,
+      startedAt: String(r.started_at),
+      status: String(r.status),
+    }));
+  },
+
+  async addLoan(employeeId: string, amount: number): Promise<void> {
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error('مبلغ السلفة يجب أن يكون أكبر من صفر');
+    }
+    const { error } = await db().from('employee_loans').insert({
+      employee_id: employeeId,
+      principal_amount: amount,
+      installments_count: 1,
+      started_at: new Date().toISOString().slice(0, 10),
+      status: 'active',
+    });
     if (error) throw error;
   },
 };

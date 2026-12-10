@@ -3,11 +3,20 @@ import { customersService } from '../../services/customers.service';
 import { warehousesService } from '../../services/warehouses.service';
 import {
   inventoryService,
-  type ProductOption,
-  type SalesInvoiceFullRow,
+  type UnifiedInvoiceRow,
+  type WarehouseStockRow,
 } from '../../services/inventory.service';
 import { Button, Card, Badge, Input, Modal } from '../../components/ui';
 import type { Customer, Warehouse } from '../../types/core';
+
+interface DraftLine {
+  productId: string;
+  productName: string;
+  unit: string;
+  qty: number;
+  unitCost: number;
+  unitPrice: number;
+}
 
 function getErrMsg(err: unknown, fallback: string) {
   const e = err as { message?: string; details?: string } | null;
@@ -15,32 +24,33 @@ function getErrMsg(err: unknown, fallback: string) {
 }
 
 export function SalesInvoicesPage() {
-  const [invoices, setInvoices] = useState<SalesInvoiceFullRow[]>([]);
+  const [invoices, setInvoices] = useState<UnifiedInvoiceRow[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
-  const [products, setProducts] = useState<ProductOption[]>([]);
+  const [filterType, setFilterType] = useState<'all' | 'sale' | 'purchase'>('all');
   const [search, setSearch] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
-  const [selected, setSelected] = useState<SalesInvoiceFullRow | null>(null);
+  const [selected, setSelected] = useState<UnifiedInvoiceRow | null>(null);
   const [creating, setCreating] = useState(false);
-  const [form, setForm] = useState({
-    customerId: '',
-    warehouseId: '',
-    productId: '',
-    qty: '',
-    unitPrice: '',
-    paidAmount: '0',
-  });
+
+  const [customerId, setCustomerId] = useState('');
+  const [warehouseId, setWarehouseId] = useState('');
+  const [whStock, setWhStock] = useState<WarehouseStockRow[]>([]);
+  const [lineProductId, setLineProductId] = useState('');
+  const [lineQty, setLineQty] = useState('');
+  const [linePrice, setLinePrice] = useState('');
+  const [lines, setLines] = useState<DraftLine[]>([]);
+  const [paidAmount, setPaidAmount] = useState('0');
+  const [modalErr, setModalErr] = useState('');
 
   async function refresh() {
     try {
       setErrorMsg('');
-      const [invList, custList, whList, prodList] = await Promise.all([
-        inventoryService.listSalesInvoices(),
+      const [invList, custList, whList] = await Promise.all([
+        inventoryService.listAllInvoices(),
         customersService.list(),
         warehousesService.list(),
-        inventoryService.listProducts(),
       ]);
       setInvoices(invList);
       setCustomers(custList);
@@ -50,7 +60,6 @@ export function SalesInvoicesPage() {
           return { ...w, isActive: Boolean(raw.isActive ?? raw.is_active ?? true) };
         })
       );
-      setProducts(prodList);
     } catch (err) {
       setErrorMsg(getErrMsg(err, 'تعذر تحميل الفواتير'));
     }
@@ -60,41 +69,122 @@ export function SalesInvoicesPage() {
     refresh();
   }, []);
 
-  function openCreate() {
-    setErrorMsg('');
-    setForm({
-      customerId: customers.find((c) => c.status === 'active')?.id ?? '',
-      warehouseId: warehouses.find((w) => w.isActive)?.id ?? '',
-      productId: products[0]?.id ?? '',
-      qty: '',
-      unitPrice: '',
-      paidAmount: '0',
-    });
-    setCreating(true);
-  }
-
-  async function submitCreate() {
-    const qty = Number(form.qty);
-    const unitPrice = Number(form.unitPrice);
-    const paidAmount = Number(form.paidAmount) || 0;
-    if (!form.customerId || !form.warehouseId || !form.productId || !Number.isFinite(qty) || qty <= 0 || unitPrice < 0) {
-      setErrorMsg('كمّلي العميل والمخزن والخامة والكمية والسعر');
+  async function handleSelectWarehouse(newWhId: string) {
+    setWarehouseId(newWhId);
+    setLines([]);
+    setLineQty('');
+    setLinePrice('');
+    setModalErr('');
+    if (!newWhId) {
+      setWhStock([]);
+      setLineProductId('');
       return;
     }
     try {
-      setErrorMsg('');
-      await inventoryService.createSalesInvoice({
-        customerId: form.customerId,
-        warehouseId: form.warehouseId,
-        productId: form.productId,
-        qty,
-        unitPrice,
-        paidAmount,
+      const stock = await inventoryService.warehouseStock(newWhId);
+      setWhStock(stock);
+      setLineProductId(stock[0]?.productId ?? '');
+      setLinePrice(stock[0] ? String(stock[0].averageCost) : '');
+    } catch (err) {
+      setModalErr(getErrMsg(err, 'تعذر تحميل أصناف المخزن'));
+    }
+  }
+
+  async function openCreate() {
+    setModalErr('');
+    const firstCust = customers.find((c) => c.status === 'active')?.id ?? '';
+    const firstWh = warehouses.find((w) => w.isActive)?.id ?? '';
+    setCustomerId(firstCust);
+    setPaidAmount('0');
+    setCreating(true);
+    await handleSelectWarehouse(firstWh);
+  }
+
+  const chosenStock = whStock.find((s) => s.productId === lineProductId);
+  const alreadyAddedQty = lines
+    .filter((l) => l.productId === lineProductId)
+    .reduce((sum, l) => sum + l.qty, 0);
+  const remainingAvailable = Math.max((chosenStock?.quantity ?? 0) - alreadyAddedQty, 0);
+  const numericLineQty = Number(lineQty) || 0;
+  const numericLinePrice = Number(linePrice) || 0;
+  const exceedsStock = Boolean(chosenStock) && numericLineQty > remainingAvailable;
+  const lineTotalCost = numericLineQty * (chosenStock?.averageCost ?? 0);
+  const lineTotalSell = numericLineQty * numericLinePrice;
+
+  function addLine() {
+    setModalErr('');
+    if (!chosenStock) {
+      setModalErr('اختاري صنفاً متوفراً في المخزن');
+      return;
+    }
+    if (!Number.isFinite(numericLineQty) || numericLineQty <= 0) {
+      setModalErr('اكتبي كمية أكبر من صفر');
+      return;
+    }
+    if (numericLineQty > remainingAvailable) {
+      setModalErr(`الكمية غير متوفرة في المخزن (المتاح: ${remainingAvailable} ${chosenStock.unit})`);
+      return;
+    }
+    if (!Number.isFinite(numericLinePrice) || numericLinePrice < 0) {
+      setModalErr('اكتبي سعر بيع صحيح');
+      return;
+    }
+
+    setLines((prev) => {
+      const idx = prev.findIndex((l) => l.productId === chosenStock.productId);
+      if (idx >= 0) {
+        const copy = [...prev];
+        copy[idx] = {
+          ...copy[idx],
+          qty: copy[idx].qty + numericLineQty,
+          unitPrice: numericLinePrice,
+        };
+        return copy;
+      }
+      return [
+        ...prev,
+        {
+          productId: chosenStock.productId,
+          productName: chosenStock.productName,
+          unit: chosenStock.unit,
+          qty: numericLineQty,
+          unitCost: chosenStock.averageCost,
+          unitPrice: numericLinePrice,
+        },
+      ];
+    });
+    setLineQty('');
+  }
+
+  function removeLine(productId: string) {
+    setLines((prev) => prev.filter((l) => l.productId !== productId));
+  }
+
+  async function submitCreate() {
+    setModalErr('');
+    if (!customerId || !warehouseId) {
+      setModalErr('اختاري العميل والمخزن الأول');
+      return;
+    }
+    if (lines.length === 0) {
+      setModalErr('أضيفي صنفاً واحداً على الأقل لجدول الفاتورة');
+      return;
+    }
+    try {
+      await inventoryService.createSalesInvoiceMulti({
+        customerId,
+        warehouseId,
+        items: lines.map((l) => ({
+          product_id: l.productId,
+          qty: l.qty,
+          unit_price: l.unitPrice,
+        })),
+        paidAmount: Number(paidAmount) || 0,
       });
       setCreating(false);
       await refresh();
     } catch (err) {
-      setErrorMsg(getErrMsg(err, 'تعذر إصدار الفاتورة (تأكدي من توفر الكمية في المخزن)'));
+      setModalErr(getErrMsg(err, 'تعذر اعتماد الفاتورة'));
     }
   }
 
@@ -105,7 +195,7 @@ export function SalesInvoicesPage() {
           <Button variant="secondary" onClick={() => setSelected(null)}>← رجوع للفواتير</Button>
           <h1 className="mt-2 text-xl font-bold text-navy-800">{selected.invoiceNumber}</h1>
           <p className="text-xs text-slate-400">
-            العميل: {selected.customerName} · التاريخ: {selected.invoiceDate}
+            {selected.direction === 'sale' ? 'العميل' : 'المورد'}: {selected.partyName} · التاريخ: {selected.invoiceDate}
           </p>
         </div>
 
@@ -141,7 +231,7 @@ export function SalesInvoicesPage() {
               {selected.items.map((it, idx) => (
                 <tr key={idx} className="border-t border-slate-100">
                   <td className="p-3">{it.productName}</td>
-                  <td className="p-3">{selected.isDirect ? 'تسليم مباشر من مورد' : it.warehouseName}</td>
+                  <td className="p-3">{selected.isDirect ? 'تسليم مباشر (دون مخزن)' : it.warehouseName || '—'}</td>
                   <td className="p-3">{it.quantity.toLocaleString('ar-EG')}</td>
                   <td className="p-3">{it.unitPrice.toLocaleString('ar-EG')} ج.م</td>
                   <td className="p-3">{(it.quantity * it.unitPrice).toLocaleString('ar-EG')} ج.م</td>
@@ -155,50 +245,59 @@ export function SalesInvoicesPage() {
   }
 
   const q = search.trim().toLowerCase();
-  const filtered = invoices.filter(
-    (inv) =>
+  const filtered = invoices.filter((inv) => {
+    if (filterType !== 'all' && inv.direction !== filterType) return false;
+    return (
       inv.invoiceNumber.toLowerCase().includes(q) ||
-      inv.customerName.toLowerCase().includes(q)
-  );
+      inv.partyName.toLowerCase().includes(q)
+    );
+  });
 
-  const totalSales = filtered.reduce((s, inv) => s + inv.grandTotal, 0);
+  const draftCostTotal = lines.reduce((s, l) => s + l.qty * l.unitCost, 0);
+  const draftSellTotal = lines.reduce((s, l) => s + l.qty * l.unitPrice, 0);
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="text-xl font-bold text-navy-800">فواتير البيع</h1>
-          <p className="text-xs text-slate-400">
-            عدد الفواتير: {filtered.length} · الإجمالي: {totalSales.toLocaleString('ar-EG')} ج.م
-          </p>
-        </div>
-        <Button onClick={openCreate}>+ فاتورة بيع جديدة</Button>
+        <h1 className="text-xl font-bold text-navy-800">الفواتير (العملاء والموردون)</h1>
+        <Button onClick={openCreate}>+ فاتورة بيع للعميل</Button>
       </div>
 
       {errorMsg && <p className="rounded bg-red-50 p-3 text-sm text-red-700">{errorMsg}</p>}
 
-      <Input
-        placeholder="بحث برقم الفاتورة أو اسم العميل"
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-        className="max-w-sm"
-      />
+      <div className="flex flex-wrap items-center gap-2">
+        <Input
+          placeholder="بحث برقم الفاتورة أو اسم العميل / المورد"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          className="max-w-sm"
+        />
+        <Button variant={filterType === 'all' ? 'primary' : 'secondary'} onClick={() => setFilterType('all')}>
+          الكل ({invoices.length})
+        </Button>
+        <Button variant={filterType === 'sale' ? 'primary' : 'secondary'} onClick={() => setFilterType('sale')}>
+          فواتير العملاء
+        </Button>
+        <Button variant={filterType === 'purchase' ? 'primary' : 'secondary'} onClick={() => setFilterType('purchase')}>
+          فواتير الموردين
+        </Button>
+      </div>
 
       <Card className="overflow-x-auto">
         <table className="w-full text-right text-sm">
           <thead className="bg-slate-50 text-slate-500">
             <tr>
               <th className="p-3">رقم الفاتورة</th>
-              <th className="p-3">العميل</th>
-              <th className="p-3">التاريخ</th>
               <th className="p-3">النوع</th>
+              <th className="p-3">العميل / المورد</th>
+              <th className="p-3">التاريخ</th>
               <th className="p-3">الإجمالي</th>
             </tr>
           </thead>
           <tbody>
             {filtered.map((inv) => (
               <tr
-                key={inv.id}
+                key={`${inv.direction}-${inv.id}`}
                 onDoubleClick={() => setSelected(inv)}
                 className="cursor-pointer border-t border-slate-100 hover:bg-slate-50"
               >
@@ -207,19 +306,21 @@ export function SalesInvoicesPage() {
                     {inv.invoiceNumber}
                   </button>
                 </td>
-                <td className="p-3">{inv.customerName}</td>
-                <td className="p-3">{inv.invoiceDate}</td>
                 <td className="p-3">
-                  <Badge tone={inv.isDirect ? 'warning' : 'success'}>
-                    {inv.isDirect ? 'مباشر من مورد' : 'صرف من مخزن'}
+                  <Badge tone={inv.direction === 'sale' ? 'success' : 'warning'}>
+                    {inv.direction === 'sale'
+                      ? inv.isDirect ? 'بيع مباشر' : 'فاتورة عميل'
+                      : inv.isDirect ? 'توريد مباشر' : 'فاتورة مورد'}
                   </Badge>
                 </td>
+                <td className="p-3">{inv.partyName}</td>
+                <td className="p-3">{inv.invoiceDate}</td>
                 <td className="p-3">{inv.grandTotal.toLocaleString('ar-EG')} ج.م</td>
               </tr>
             ))}
             {filtered.length === 0 && (
               <tr>
-                <td colSpan={5} className="p-4 text-center text-slate-400">لا توجد فواتير مسجلة</td>
+                <td colSpan={5} className="p-4 text-center text-slate-400">لا توجد فواتير مطابقة</td>
               </tr>
             )}
           </tbody>
@@ -227,42 +328,135 @@ export function SalesInvoicesPage() {
       </Card>
 
       {creating && (
-        <Modal title="إصدار فاتورة بيع من المخزن" onClose={() => setCreating(false)}>
-          <div className="space-y-3">
+        <Modal title="إصدار فاتورة بيع متعددة الأصناف" onClose={() => setCreating(false)}>
+          <div className="space-y-3 text-sm">
+            {modalErr && <p className="rounded bg-red-50 p-2 text-xs text-red-700">{modalErr}</p>}
+
             <select
               className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-              value={form.customerId}
-              onChange={(e) => setForm({ ...form, customerId: e.target.value })}
+              value={customerId}
+              onChange={(e) => setCustomerId(e.target.value)}
             >
               <option value="">اختاري العميل</option>
               {customers.filter((c) => c.status === 'active').map((c) => (
                 <option key={c.id} value={c.id}>{c.code} — {c.name}</option>
               ))}
             </select>
+
             <select
               className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-              value={form.warehouseId}
-              onChange={(e) => setForm({ ...form, warehouseId: e.target.value })}
+              value={warehouseId}
+              onChange={(e) => handleSelectWarehouse(e.target.value)}
             >
               <option value="">اختاري المخزن الصارف</option>
               {warehouses.filter((w) => w.isActive).map((w) => (
                 <option key={w.id} value={w.id}>{w.code} — {w.name}</option>
               ))}
             </select>
-            <select
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-              value={form.productId}
-              onChange={(e) => setForm({ ...form, productId: e.target.value })}
-            >
-              <option value="">اختاري الخامة</option>
-              {products.map((p) => (
-                <option key={p.id} value={p.id}>{p.code} — {p.name} ({p.unitName})</option>
-              ))}
-            </select>
-            <Input placeholder="الكمية" value={form.qty} onChange={(e) => setForm({ ...form, qty: e.target.value })} />
-            <Input placeholder="سعر البيع للوحدة" value={form.unitPrice} onChange={(e) => setForm({ ...form, unitPrice: e.target.value })} />
-            <Input placeholder="المدفوع نقداً (اختياري)" value={form.paidAmount} onChange={(e) => setForm({ ...form, paidAmount: e.target.value })} />
-            <Button onClick={submitCreate}>اعتماد الفاتورة</Button>
+
+            <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <p className="text-xs font-bold text-navy-800">إضافة صنف من المخزن المختار</p>
+              <select
+                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+                value={lineProductId}
+                onChange={(e) => {
+                  const pid = e.target.value;
+                  setLineProductId(pid);
+                  const found = whStock.find((s) => s.productId === pid);
+                  setLinePrice(found ? String(found.averageCost) : '');
+                  setModalErr('');
+                }}
+              >
+                <option value="">
+                  {whStock.length === 0 ? 'المخزن فارغ — لا توجد أصناف متاحة' : 'اختاري الصنف'}
+                </option>
+                {whStock.map((s) => (
+                  <option key={s.productId} value={s.productId}>
+                    {s.productName} — المتاح: {s.quantity} {s.unit} (التكلفة: {s.averageCost} ج.م)
+                  </option>
+                ))}
+              </select>
+
+              {chosenStock && (
+                <p className="text-xs text-slate-600">
+                  المتاح في المخزن: <strong>{remainingAvailable} {chosenStock.unit}</strong> · تكلفة الوحدة بالمخزن: <strong>{chosenStock.averageCost.toLocaleString('ar-EG')} ج.م</strong>
+                </p>
+              )}
+
+              <div className="grid grid-cols-2 gap-2">
+                <Input
+                  placeholder="الكمية"
+                  value={lineQty}
+                  onChange={(e) => setLineQty(e.target.value)}
+                />
+                <Input
+                  placeholder="سعر البيع للوحدة"
+                  value={linePrice}
+                  onChange={(e) => setLinePrice(e.target.value)}
+                />
+              </div>
+
+              {exceedsStock && chosenStock && (
+                <p className="rounded bg-red-100 p-2 text-xs font-semibold text-red-700">
+                  الكمية غير متوفرة في المخزن (المتاح حالياً: {remainingAvailable} {chosenStock.unit})
+                </p>
+              )}
+
+              {chosenStock && numericLineQty > 0 && !exceedsStock && (
+                <div className="flex flex-wrap justify-between rounded bg-white p-2 text-xs text-slate-700">
+                  <span>تكلفة المخزن: <strong>{lineTotalCost.toLocaleString('ar-EG')} ج.م</strong></span>
+                  <span>قيمة البيع: <strong>{lineTotalSell.toLocaleString('ar-EG')} ج.م</strong></span>
+                </div>
+              )}
+
+              <Button variant="secondary" onClick={addLine} disabled={exceedsStock || !chosenStock}>
+                + إضافة الصنف للفاتورة
+              </Button>
+            </div>
+
+            {lines.length > 0 && (
+              <div className="overflow-x-auto rounded border border-slate-200">
+                <table className="w-full text-right text-xs">
+                  <thead className="bg-slate-50 text-slate-500">
+                    <tr>
+                      <th className="p-2">الصنف</th>
+                      <th className="p-2">الكمية</th>
+                      <th className="p-2">التكلفة</th>
+                      <th className="p-2">البيع</th>
+                      <th className="p-2"></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {lines.map((l) => (
+                      <tr key={l.productId} className="border-t border-slate-100">
+                        <td className="p-2">{l.productName}</td>
+                        <td className="p-2">{l.qty} {l.unit}</td>
+                        <td className="p-2">{(l.qty * l.unitCost).toLocaleString('ar-EG')}</td>
+                        <td className="p-2 font-semibold">{(l.qty * l.unitPrice).toLocaleString('ar-EG')}</td>
+                        <td className="p-2">
+                          <button type="button" onClick={() => removeLine(l.productId)} className="text-red-600">
+                            حذف
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <div className="flex flex-wrap justify-between bg-slate-50 p-2 text-xs font-bold text-navy-800">
+                  <span>إجمالي التكلفة: {draftCostTotal.toLocaleString('ar-EG')} ج.م</span>
+                  <span>إجمالي الفاتورة: {draftSellTotal.toLocaleString('ar-EG')} ج.م</span>
+                </div>
+              </div>
+            )}
+
+            <Input
+              placeholder="المدفوع نقداً (اختياري)"
+              value={paidAmount}
+              onChange={(e) => setPaidAmount(e.target.value)}
+            />
+            <Button onClick={submitCreate} disabled={lines.length === 0}>
+              اعتماد الفاتورة ({lines.length} أصناف)
+            </Button>
           </div>
         </Modal>
       )}
