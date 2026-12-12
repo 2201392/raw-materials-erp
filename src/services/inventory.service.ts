@@ -12,6 +12,8 @@ export interface ProductOption {
   code: string;
   name: string;
   unitName: string;
+  packUnitName?: string;
+  packsPerBaseUnit?: number; // مثال: 40 (يعني 40 كرتونة أو شيكارة = 1 طن)
 }
 
 export interface WarehouseStockRow {
@@ -118,22 +120,38 @@ export const inventoryService = {
   async listProducts(): Promise<ProductOption[]> {
     const { data, error } = await db()
       .from('products')
-      .select('id, product_code, name, units(name_ar)')
+      .select('id, product_code, name, units(name_ar), unit_conversions(conversion_factor_to_base, units(name_ar))')
       .eq('is_active', true)
       .order('created_at');
     if (error) throw error;
+
     return (data ?? []).map((p) => {
-      const unit = Array.isArray(p.units) ? p.units[0] : p.units;
+      const baseUnit = Array.isArray(p.units) ? p.units[0] : p.units;
+      const convs = Array.isArray(p.unit_conversions) ? p.unit_conversions : [];
+      const firstConv = convs[0] as
+        | { conversion_factor_to_base?: number; units?: { name_ar?: string } | { name_ar?: string }[] }
+        | undefined;
+      const packUnit = Array.isArray(firstConv?.units) ? firstConv?.units[0] : firstConv?.units;
+      const factor = Number(firstConv?.conversion_factor_to_base ?? 0);
+
       return {
         id: String(p.id),
         code: String(p.product_code),
         name: String(p.name),
-        unitName: String((unit as { name_ar?: string } | null)?.name_ar ?? 'كجم'),
+        unitName: String((baseUnit as { name_ar?: string } | null)?.name_ar ?? 'طن'),
+        packUnitName: packUnit?.name_ar ? String(packUnit.name_ar) : undefined,
+        packsPerBaseUnit: factor > 0 ? Math.round((1 / factor) * 1000) / 1000 : undefined,
       };
     });
   },
 
-  async createProduct(input: { code: string; name: string; baseUnitId: string }): Promise<ProductOption> {
+  async createProduct(input: {
+    code: string;
+    name: string;
+    baseUnitId: string;
+    packUnitId?: string;
+    packsPerBaseUnit?: number;
+  }): Promise<ProductOption> {
     const { data, error } = await db()
       .from('products')
       .insert({
@@ -145,12 +163,23 @@ export const inventoryService = {
       .select('id, product_code, name, units(name_ar)')
       .single();
     if (error) throw error;
+
+    if (input.packUnitId && input.packsPerBaseUnit && input.packsPerBaseUnit > 0) {
+      const factorToBase = 1 / input.packsPerBaseUnit;
+      const { error: convErr } = await db().from('unit_conversions').insert({
+        product_id: data.id,
+        unit_id: input.packUnitId,
+        conversion_factor_to_base: factorToBase,
+      });
+      if (convErr) throw convErr;
+    }
+
     const unit = Array.isArray(data.units) ? data.units[0] : data.units;
     return {
       id: String(data.id),
       code: String(data.product_code),
       name: String(data.name),
-      unitName: String((unit as { name_ar?: string } | null)?.name_ar ?? 'كجم'),
+      unitName: String((unit as { name_ar?: string } | null)?.name_ar ?? 'طن'),
     };
   },
 
@@ -175,12 +204,37 @@ export const inventoryService = {
         productId: String(row.product_id),
         productCode: String(prod?.product_code ?? ''),
         productName: String(prod?.name ?? ''),
-        unit: String(unitObj?.name_ar ?? 'كجم'),
+        unit: String(unitObj?.name_ar ?? 'طن'),
         quantity: qty,
         averageCost: avg,
         totalValue: qty * avg,
       };
     });
+  },
+
+  async updateWarehouseStockItem(input: {
+    warehouseId: string;
+    productId: string;
+    newName: string;
+    newQty: number;
+    newCost: number;
+  }): Promise<void> {
+    const { error } = await db().rpc('update_warehouse_stock_item', {
+      p_warehouse_id: input.warehouseId,
+      p_product_id: input.productId,
+      p_new_name: input.newName,
+      p_new_qty: input.newQty,
+      p_new_cost: input.newCost,
+    });
+    if (error) throw error;
+  },
+
+  async removeWarehouseStockItem(warehouseId: string, productId: string): Promise<void> {
+    const { error } = await db().rpc('remove_warehouse_stock_item', {
+      p_warehouse_id: warehouseId,
+      p_product_id: productId,
+    });
+    if (error) throw error;
   },
 
   async postSupplierReceipt(input: {
@@ -334,7 +388,7 @@ export const inventoryService = {
         productId: String(row.product_id),
         productCode: String(prod?.product_code ?? ''),
         productName: String(prod?.name ?? ''),
-        unit: String(unitObj?.name_ar ?? 'كجم'),
+        unit: String(unitObj?.name_ar ?? 'طن'),
         quantity: qty,
         averageCost: avg,
         totalValue: qty * avg,

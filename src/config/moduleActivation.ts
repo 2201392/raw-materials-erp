@@ -1,36 +1,50 @@
-// ============================================================
-// PHASED MODULE ACTIVATION SYSTEM — نقطة تحكم مركزية واحدة
-// غيّر القيم هنا فقط؛ لا تُفعّل أي وحدة من داخل ملفات الصفحات مباشرة.
-// ============================================================
-
 export type ModuleKey =
-  | 'dashboard' | 'customers' | 'warehouses' | 'suppliers'
-  | 'products' | 'inventoryManagement' | 'stockMovements' | 'stockTransfers' | 'stockAdjustments'
-  | 'purchaseOrders' | 'goodsReceiving' | 'purchaseInvoices'
-  | 'salesOrders' | 'salesInvoices' | 'salesReturns' | 'purchaseReturns'
-  | 'customerPayments' | 'supplierPayments'
-  | 'accountingSystem' | 'chartOfAccounts' | 'generalLedger' | 'journalEntries'
-  | 'trialBalance' | 'incomeStatement' | 'balanceSheet' | 'cashFlow'
-  | 'cashboxes' | 'bankAccounts'
-  | 'expenses' | 'revenues'
-  | 'employees' | 'advancedPayroll'
-  | 'userManagement' | 'permissions'
-  | 'reports' | 'auditLogs' | 'taxManagement' | 'systemSettings';
+  | 'dashboard'
+  | 'customers'
+  | 'warehouses'
+  | 'suppliers'
+  | 'products'
+  | 'inventoryManagement'
+  | 'stockMovements'
+  | 'stockTransfers'
+  | 'stockAdjustments'
+  | 'purchaseOrders'
+  | 'goodsReceiving'
+  | 'purchaseInvoices'
+  | 'salesOrders'
+  | 'salesInvoices'
+  | 'salesReturns'
+  | 'purchaseReturns'
+  | 'customerPayments'
+  | 'supplierPayments'
+  | 'accountingSystem'
+  | 'chartOfAccounts'
+  | 'generalLedger'
+  | 'journalEntries'
+  | 'trialBalance'
+  | 'incomeStatement'
+  | 'balanceSheet'
+  | 'cashFlow'
+  | 'cashboxes'
+  | 'bankAccounts'
+  | 'expenses'
+  | 'revenues'
+  | 'employees'
+  | 'advancedPayroll'
+  | 'userManagement'
+  | 'permissions'
+  | 'reports'
+  | 'auditLogs'
+  | 'taxManagement'
+  | 'systemSettings';
 
-export type ModuleFlags = Record<ModuleKey, boolean>;
-
-// Phase 1 فقط = true. باقي الوحدات الـ 34 (Part 3 من المواصفة) موجودة بالكامل
-// في الـ schema والهيكل، لكنها false افتراضياً حتى تجتاز الاختبار وتُفعَّل
-// من Module Activation Center.
-export const moduleActivation: ModuleFlags = {
+export const moduleActivation: Record<ModuleKey, boolean> = {
   dashboard: true,
   customers: true,
   warehouses: true,
   suppliers: true,
-  employees: true,
+  products: true,
   inventoryManagement: true,
-  salesInvoices: true,
-  products: false,
   stockMovements: false,
   stockTransfers: false,
   stockAdjustments: false,
@@ -38,6 +52,7 @@ export const moduleActivation: ModuleFlags = {
   goodsReceiving: false,
   purchaseInvoices: false,
   salesOrders: false,
+  salesInvoices: true,
   salesReturns: false,
   purchaseReturns: false,
   customerPayments: false,
@@ -54,6 +69,7 @@ export const moduleActivation: ModuleFlags = {
   bankAccounts: false,
   expenses: false,
   revenues: false,
+  employees: true,
   advancedPayroll: false,
   userManagement: false,
   permissions: false,
@@ -63,9 +79,5 @@ export const moduleActivation: ModuleFlags = {
   systemSettings: false,
 };
 
-export function isModuleActive(key: ModuleKey): boolean {
-  return moduleActivation[key] === true;
-}
-
 export const DISABLED_MODULE_MESSAGE =
-  'هذه الوحدة جاهزة داخل النظام، ولكن لم يتم تفعيلها بعد.';
+  'هذا القسم غير متاح حاليًا، وسيتم تفعيله قريبًا.';

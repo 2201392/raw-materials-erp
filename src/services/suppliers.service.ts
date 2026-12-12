@@ -107,4 +107,14 @@ export const suppliersService = {
   async setStatus(id: string, status: Supplier['status']): Promise<void> {
     return suppliersService.update(id, { status });
   },
+
+  async remove(id: string): Promise<void> {
+    if (isRealMode && supabase) {
+      const { error } = await supabase.from('suppliers').delete().eq('id', id);
+      if (error) throw error;
+      return;
+    }
+    const list = demoStore.get<Supplier[]>('suppliers', []);
+    demoStore.set('suppliers', list.filter((s) => s.id !== id));
+  }
 };

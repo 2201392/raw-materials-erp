@@ -8,6 +8,21 @@ export interface EmployeeLoanRow {
   status: string;
 }
 
+export interface EmployeeOvertimeRow {
+  id: string;
+  workDate: string;
+  hours: number;
+  hourlyRate: number;
+  totalAmount: number;
+}
+
+export interface EmployeeBonusRow {
+  id: string;
+  bonusDate: string;
+  amount: number;
+  reason: string;
+}
+
 export interface Employee {
   id: string;
   code: string;
@@ -17,9 +32,13 @@ export interface Employee {
   jobTitle: string;
   employmentDate: string;
   basicSalary: number;
+  overtimeHourlyRate: number;
   totalLoans: number;
+  totalOvertime: number;
+  totalBonuses: number;
+  presentToday: boolean;
+  attendanceDays: number;
   status: 'active' | 'inactive';
-  createdAt: string;
 }
 
 function db() {
@@ -27,41 +46,67 @@ function db() {
   return supabase;
 }
 
-function normalizeEmployee(row: Record<string, unknown>, totalLoans = 0): Employee {
-  return {
-    id: String(row.id ?? ''),
-    code: String(row.employee_code ?? ''),
-    fullName: String(row.full_name ?? ''),
-    phone: String(row.phone ?? ''),
-    address: String(row.address ?? ''),
-    jobTitle: String(row.job_title ?? ''),
-    employmentDate: String(row.employment_date ?? ''),
-    basicSalary: Number(row.basic_salary ?? 0) || 0,
-    totalLoans,
-    status: row.employment_status === 'inactive' ? 'inactive' : 'active',
-    createdAt: String(row.created_at ?? ''),
-  };
-}
-
 export const employeesService = {
   async list(): Promise<Employee[]> {
-    const [{ data, error }, { data: loans, error: loanErr }] = await Promise.all([
+    const today = new Date().toISOString().slice(0, 10);
+    const [
+      { data: emps, error },
+      { data: loans },
+      { data: ovt },
+      { data: bons },
+      { data: att },
+    ] = await Promise.all([
       db().from('employees').select('*').order('created_at'),
       db().from('employee_loans').select('employee_id, principal_amount').eq('status', 'active'),
+      db().from('employee_overtime').select('employee_id, total_amount'),
+      db().from('employee_bonuses').select('employee_id, amount'),
+      db().from('employee_attendance').select('employee_id, work_date'),
     ]);
     if (error) throw error;
-    if (loanErr) throw loanErr;
 
-    const loansByEmp = new Map<string, number>();
-    for (const l of loans ?? []) {
-      const eid = String((l as { employee_id?: string }).employee_id ?? '');
-      const amt = Number((l as { principal_amount?: number }).principal_amount) || 0;
-      loansByEmp.set(eid, (loansByEmp.get(eid) ?? 0) + amt);
+    const sumBy = (rows: unknown[] | null, key: string) => {
+      const m = new Map<string, number>();
+      for (const r of rows ?? []) {
+        const obj = r as Record<string, unknown>;
+        const id = String(obj.employee_id ?? '');
+        m.set(id, (m.get(id) ?? 0) + (Number(obj[key]) || 0));
+      }
+      return m;
+    };
+
+    const loanMap = sumBy(loans, 'principal_amount');
+    const ovtMap = sumBy(ovt, 'total_amount');
+    const bonMap = sumBy(bons, 'amount');
+
+    const attCountMap = new Map<string, number>();
+    const presentTodaySet = new Set<string>();
+    for (const a of att ?? []) {
+      const obj = a as Record<string, unknown>;
+      const id = String(obj.employee_id ?? '');
+      attCountMap.set(id, (attCountMap.get(id) ?? 0) + 1);
+      if (String(obj.work_date) === today) presentTodaySet.add(id);
     }
 
-    return (data ?? []).map((r) => {
+    return (emps ?? []).map((r) => {
       const row = r as Record<string, unknown>;
-      return normalizeEmployee(row, loansByEmp.get(String(row.id ?? '')) ?? 0);
+      const id = String(row.id ?? '');
+      return {
+        id,
+        code: String(row.employee_code ?? ''),
+        fullName: String(row.full_name ?? ''),
+        phone: String(row.phone ?? ''),
+        address: String(row.address ?? ''),
+        jobTitle: String(row.job_title ?? ''),
+        employmentDate: String(row.employment_date ?? ''),
+        basicSalary: Number(row.basic_salary ?? 0) || 0,
+        overtimeHourlyRate: Number(row.overtime_hourly_rate ?? 0) || 0,
+        totalLoans: loanMap.get(id) ?? 0,
+        totalOvertime: ovtMap.get(id) ?? 0,
+        totalBonuses: bonMap.get(id) ?? 0,
+        presentToday: presentTodaySet.has(id),
+        attendanceDays: attCountMap.get(id) ?? 0,
+        status: row.employment_status === 'inactive' ? 'inactive' : 'active',
+      };
     });
   },
 
@@ -73,69 +118,39 @@ export const employeesService = {
     jobTitle: string;
     employmentDate: string;
     basicSalary: number;
-  }): Promise<Employee> {
-    const { data, error } = await db()
-      .from('employees')
-      .insert({
-        employee_code: input.code.trim(),
-        full_name: input.fullName.trim(),
-        phone: input.phone.trim() || null,
-        address: input.address.trim() || null,
-        job_title: input.jobTitle.trim() || null,
-        employment_date: input.employmentDate || null,
-        basic_salary: Number(input.basicSalary) || 0,
-        employment_status: 'active',
-      })
-      .select()
-      .single();
-    if (error) throw error;
-    return normalizeEmployee(data as Record<string, unknown>);
-  },
-
-  async update(
-    id: string,
-    patch: Partial<{
-      fullName: string;
-      phone: string;
-      address: string;
-      jobTitle: string;
-      employmentDate: string;
-      basicSalary: number;
-      status: 'active' | 'inactive';
-    }>
-  ): Promise<void> {
-    const payload: Record<string, unknown> = {};
-    if (patch.fullName !== undefined) payload.full_name = patch.fullName.trim();
-    if (patch.phone !== undefined) payload.phone = patch.phone.trim() || null;
-    if (patch.address !== undefined) payload.address = patch.address.trim() || null;
-    if (patch.jobTitle !== undefined) payload.job_title = patch.jobTitle.trim() || null;
-    if (patch.employmentDate !== undefined) payload.employment_date = patch.employmentDate || null;
-    if (patch.basicSalary !== undefined) payload.basic_salary = Number(patch.basicSalary) || 0;
-    if (patch.status !== undefined) payload.employment_status = patch.status;
-
-    const { error } = await db().from('employees').update(payload).eq('id', id);
+    overtimeHourlyRate: number;
+  }): Promise<void> {
+    const { error } = await db().from('employees').insert({
+      employee_code: input.code.trim(),
+      full_name: input.fullName.trim(),
+      phone: input.phone.trim() || null,
+      address: input.address.trim() || null,
+      job_title: input.jobTitle.trim() || null,
+      employment_date: input.employmentDate || null,
+      basic_salary: Number(input.basicSalary) || 0,
+      overtime_hourly_rate: Number(input.overtimeHourlyRate) || 0,
+      employment_status: 'active',
+    });
     if (error) throw error;
   },
 
-  async listLoans(employeeId: string): Promise<EmployeeLoanRow[]> {
-    const { data, error } = await db()
-      .from('employee_loans')
-      .select('id, principal_amount, started_at, status')
-      .eq('employee_id', employeeId)
-      .order('started_at', { ascending: false });
+  async remove(id: string): Promise<void> {
+    const { error } = await db().from('employees').delete().eq('id', id);
     if (error) throw error;
-    return (data ?? []).map((r) => ({
-      id: String(r.id),
-      amount: Number(r.principal_amount) || 0,
-      startedAt: String(r.started_at),
-      status: String(r.status),
-    }));
+  },
+
+  async markPresentToday(employeeId: string): Promise<void> {
+    const today = new Date().toISOString().slice(0, 10);
+    const { error } = await db()
+      .from('employee_attendance')
+      .upsert(
+        { employee_id: employeeId, work_date: today, shift_hours: 10 },
+        { onConflict: 'employee_id,work_date' }
+      );
+    if (error) throw error;
   },
 
   async addLoan(employeeId: string, amount: number): Promise<void> {
-    if (!Number.isFinite(amount) || amount <= 0) {
-      throw new Error('مبلغ السلفة يجب أن يكون أكبر من صفر');
-    }
     const { error } = await db().from('employee_loans').insert({
       employee_id: employeeId,
       principal_amount: amount,
@@ -144,5 +159,37 @@ export const employeesService = {
       status: 'active',
     });
     if (error) throw error;
+  },
+
+  async addOvertime(employeeId: string, hours: number, hourlyRate: number): Promise<void> {
+    const { error } = await db().from('employee_overtime').insert({
+      employee_id: employeeId,
+      work_date: new Date().toISOString().slice(0, 10),
+      hours,
+      hourly_rate: hourlyRate,
+    });
+    if (error) throw error;
+  },
+
+  async addBonus(employeeId: string, amount: number, reason: string): Promise<void> {
+    const { error } = await db().from('employee_bonuses').insert({
+      employee_id: employeeId,
+      bonus_date: new Date().toISOString().slice(0, 10),
+      amount,
+      reason: reason.trim() || null,
+    });
+    if (error) throw error;
+  },
+
+  async settleEmployeeAccount(employeeId: string): Promise<void> {
+    await Promise.all([
+      db()
+        .from('employee_loans')
+        .update({ status: 'settled' })
+        .eq('employee_id', employeeId)
+        .eq('status', 'active'),
+      db().from('employee_overtime').delete().eq('employee_id', employeeId),
+      db().from('employee_bonuses').delete().eq('employee_id', employeeId),
+    ]);
   },
 };

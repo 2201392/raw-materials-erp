@@ -1,9 +1,5 @@
 import { useEffect, useState } from 'react';
-import {
-  employeesService,
-  type Employee,
-  type EmployeeLoanRow,
-} from '../../services/employees.service';
+import { employeesService, type Employee } from '../../services/employees.service';
 import { nextCode } from '../../utils/nextCode';
 import { Button, Card, Badge, Input, Modal } from '../../components/ui';
 
@@ -18,9 +14,6 @@ export function EmployeesPage() {
   const [errorMsg, setErrorMsg] = useState('');
 
   const [selected, setSelected] = useState<Employee | null>(null);
-  const [loans, setLoans] = useState<EmployeeLoanRow[]>([]);
-  const [loanOpen, setLoanOpen] = useState(false);
-  const [loanAmount, setLoanAmount] = useState('');
 
   const [creating, setCreating] = useState(false);
   const [form, setForm] = useState({
@@ -31,17 +24,14 @@ export function EmployeesPage() {
     address: '',
     employmentDate: '',
     basicSalary: '',
+    overtimeHourlyRate: '',
   });
 
-  const [editing, setEditing] = useState<Employee | null>(null);
-  const [editForm, setEditForm] = useState({
-    fullName: '',
-    jobTitle: '',
-    phone: '',
-    address: '',
-    employmentDate: '',
-    basicSalary: '',
-  });
+  const [modalMode, setModalMode] = useState<'loan' | 'overtime' | 'bonus' | null>(null);
+  const [modalAmount, setModalAmount] = useState('');
+  const [modalHours, setModalHours] = useState('');
+  const [modalRate, setModalRate] = useState('');
+  const [modalReason, setModalReason] = useState('');
 
   async function refresh() {
     try {
@@ -49,9 +39,7 @@ export function EmployeesPage() {
       const list = await employeesService.list();
       setEmployees(list);
       if (selected) {
-        const fresh = list.find((e) => e.id === selected.id) ?? null;
-        setSelected(fresh);
-        if (fresh) setLoans(await employeesService.listLoans(fresh.id));
+        setSelected(list.find((e) => e.id === selected.id) ?? null);
       }
     } catch (err) {
       setErrorMsg(getErrMsg(err, 'تعذر تحميل الموظفين'));
@@ -61,16 +49,6 @@ export function EmployeesPage() {
   useEffect(() => {
     refresh();
   }, []);
-
-  async function openProfile(emp: Employee) {
-    try {
-      setErrorMsg('');
-      setSelected(emp);
-      setLoans(await employeesService.listLoans(emp.id));
-    } catch (err) {
-      setErrorMsg(getErrMsg(err, 'تعذر تحميل ملف الموظف'));
-    }
-  }
 
   function openCreate() {
     setErrorMsg('');
@@ -82,13 +60,14 @@ export function EmployeesPage() {
       address: '',
       employmentDate: new Date().toISOString().slice(0, 10),
       basicSalary: '',
+      overtimeHourlyRate: '',
     });
     setCreating(true);
   }
 
   async function submitCreate() {
     if (!form.code.trim() || !form.fullName.trim()) {
-      setErrorMsg('اكتبي اسم الموظف وكوده الأول');
+      setErrorMsg('اكتبي كود الموظف واسمه الأول');
       return;
     }
     try {
@@ -101,6 +80,7 @@ export function EmployeesPage() {
         jobTitle: form.jobTitle,
         employmentDate: form.employmentDate,
         basicSalary: Number(form.basicSalary) || 0,
+        overtimeHourlyRate: Number(form.overtimeHourlyRate) || 0,
       });
       setCreating(false);
       await refresh();
@@ -109,83 +89,110 @@ export function EmployeesPage() {
     }
   }
 
-  function openEdit(emp: Employee) {
-    setEditing(emp);
-    setEditForm({
-      fullName: emp.fullName,
-      jobTitle: emp.jobTitle,
-      phone: emp.phone,
-      address: emp.address,
-      employmentDate: emp.employmentDate,
-      basicSalary: String(emp.basicSalary),
-    });
-  }
-
-  async function submitEdit() {
-    if (!editing) return;
+  async function handleMarkPresent(emp: Employee) {
     try {
       setErrorMsg('');
-      await employeesService.update(editing.id, {
-        fullName: editForm.fullName,
-        jobTitle: editForm.jobTitle,
-        phone: editForm.phone,
-        address: editForm.address,
-        employmentDate: editForm.employmentDate,
-        basicSalary: Number(editForm.basicSalary) || 0,
-      });
-      setEditing(null);
+      await employeesService.markPresentToday(emp.id);
       await refresh();
     } catch (err) {
-      setErrorMsg(getErrMsg(err, 'تعذر تعديل بيانات الموظف'));
+      setErrorMsg(getErrMsg(err, 'تعذر تسجيل الحضور'));
     }
   }
 
-  async function toggleStatus(emp: Employee) {
+  async function handleDelete(emp: Employee) {
+    if (!window.confirm(`حذف الموظف "${emp.fullName}" نهائياً؟`)) return;
     try {
       setErrorMsg('');
-      await employeesService.update(emp.id, {
-        status: emp.status === 'active' ? 'inactive' : 'active',
-      });
+      await employeesService.remove(emp.id);
+      if (selected?.id === emp.id) setSelected(null);
       await refresh();
     } catch (err) {
-      setErrorMsg(getErrMsg(err, 'تعذر تغيير الحالة'));
+      setErrorMsg(getErrMsg(err, 'تعذر حذف الموظف'));
     }
   }
 
-  async function submitLoan() {
-    if (!selected) return;
-    const amt = Number(loanAmount);
-    if (!Number.isFinite(amt) || amt <= 0) {
-      setErrorMsg('اكتبي مبلغ السلفة أكبر من صفر');
+  function openActionModal(mode: 'loan' | 'overtime' | 'bonus') {
+    setErrorMsg('');
+    setModalMode(mode);
+    setModalAmount('');
+    setModalHours('');
+    setModalRate(selected ? String(selected.overtimeHourlyRate || '') : '');
+    setModalReason('');
+  }
+
+  async function submitActionModal() {
+    if (!selected || !modalMode) return;
+    try {
+      setErrorMsg('');
+      if (modalMode === 'loan') {
+        const amt = Number(modalAmount);
+        if (!Number.isFinite(amt) || amt <= 0) {
+          setErrorMsg('اكتبي مبلغ السلفة أكبر من صفر');
+          return;
+        }
+        await employeesService.addLoan(selected.id, amt);
+      } else if (modalMode === 'overtime') {
+        const hrs = Number(modalHours);
+        const rate = Number(modalRate);
+        if (!Number.isFinite(hrs) || hrs <= 0 || !Number.isFinite(rate) || rate <= 0) {
+          setErrorMsg('اكتبي عدد الساعات الإضافية وسعر الساعة');
+          return;
+        }
+        await employeesService.addOvertime(selected.id, hrs, rate);
+      } else if (modalMode === 'bonus') {
+        const amt = Number(modalAmount);
+        if (!Number.isFinite(amt) || amt <= 0) {
+          setErrorMsg('اكتبي قيمة المكافأة أكبر من صفر');
+          return;
+        }
+        await employeesService.addBonus(selected.id, amt, modalReason);
+      }
+      setModalMode(null);
+      await refresh();
+    } catch (err) {
+      setErrorMsg(getErrMsg(err, 'تعذر حفظ العملية'));
+    }
+  }
+
+  async function handleSettle(emp: Employee, netPay: number) {
+    if (!window.confirm(`تسوية حساب "${emp.fullName}" بصافي مستحق ${netPay.toLocaleString('ar-EG')} ج.م وتصفير بنود الشهر؟`)) {
       return;
     }
     try {
       setErrorMsg('');
-      await employeesService.addLoan(selected.id, amt);
-      setLoanAmount('');
-      setLoanOpen(false);
+      await employeesService.settleEmployeeAccount(emp.id);
       await refresh();
     } catch (err) {
-      setErrorMsg(getErrMsg(err, 'تعذر تسجيل السلفة'));
+      setErrorMsg(getErrMsg(err, 'تعذر تسوية الحساب'));
     }
   }
 
   if (selected) {
-    const netAfterLoans = Math.max(selected.basicSalary - selected.totalLoans, 0);
+    const netPay =
+      selected.basicSalary +
+      selected.totalOvertime +
+      selected.totalBonuses -
+      selected.totalLoans;
+
     return (
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <Button variant="secondary" onClick={() => setSelected(null)}>← رجوع للموظفين</Button>
             <h1 className="mt-2 text-xl font-bold text-navy-800">{selected.fullName}</h1>
-            <p className="text-xs text-slate-400">{selected.code} · {selected.jobTitle || 'بدون مسمى وظيفي'}</p>
+            <p className="text-xs text-slate-400">
+              {selected.code} · {selected.jobTitle || 'بدون مسمى'} · أيام الحضور: {selected.attendanceDays} يوم ({selected.attendanceDays * 10} ساعة)
+            </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button onClick={() => { setErrorMsg(''); setLoanAmount(''); setLoanOpen(true); }}>+ تسجيل سلفة</Button>
-            <Button variant="secondary" onClick={() => openEdit(selected)}>تعديل البيانات</Button>
-            <Button variant="danger" onClick={() => toggleStatus(selected)}>
-              {selected.status === 'active' ? 'تعطيل' : 'تفعيل'}
+            <Button variant="secondary" onClick={() => handleMarkPresent(selected)} disabled={selected.presentToday}>
+              {selected.presentToday ? '✓ حضر اليوم (10 س)' : 'تسجيل حضور اليوم'}
             </Button>
+            <Button onClick={() => openActionModal('overtime')}>+ ساعات إضافية</Button>
+            <Button onClick={() => openActionModal('bonus')}>+ مكافأة</Button>
+            <Button variant="secondary" onClick={() => openActionModal('loan')}>+ سلفة</Button>
+            <Button onClick={() => handleSettle(selected, netPay)}>تسوية الحساب</Button>
+            <Button variant="danger" onClick={() => handleDelete(selected)}>حذف الموظف</Button>
           </div>
         </div>
 
@@ -194,82 +201,71 @@ export function EmployeesPage() {
         <Card className="grid grid-cols-1 gap-3 p-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
           <div><span className="text-slate-400">الوظيفة:</span> {selected.jobTitle || '—'}</div>
           <div><span className="text-slate-400">الهاتف:</span> {selected.phone || '—'}</div>
-          <div><span className="text-slate-400">تاريخ التعيين:</span> {selected.employmentDate || '—'}</div>
+          <div><span className="text-slate-400">سعر الساعة الإضافية:</span> {selected.overtimeHourlyRate.toLocaleString('ar-EG')} ج.م</div>
           <div><span className="text-slate-400">العنوان:</span> {selected.address || '—'}</div>
         </Card>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
           <Card className="p-4">
             <p className="text-xs text-slate-500">الراتب الأساسي</p>
             <p className="mt-1 text-lg font-bold text-navy-800">{selected.basicSalary.toLocaleString('ar-EG')} ج.م</p>
           </Card>
           <Card className="p-4">
-            <p className="text-xs text-slate-500">إجمالي السلف</p>
+            <p className="text-xs text-slate-500">إجمالي الإضافي (+)</p>
+            <p className="mt-1 text-lg font-bold text-emerald-700">{selected.totalOvertime.toLocaleString('ar-EG')} ج.م</p>
+          </Card>
+          <Card className="p-4">
+            <p className="text-xs text-slate-500">المكافآت (+)</p>
+            <p className="mt-1 text-lg font-bold text-emerald-700">{selected.totalBonuses.toLocaleString('ar-EG')} ج.م</p>
+          </Card>
+          <Card className="p-4">
+            <p className="text-xs text-slate-500">السلف (−)</p>
             <p className="mt-1 text-lg font-bold text-red-700">{selected.totalLoans.toLocaleString('ar-EG')} ج.م</p>
           </Card>
           <Card className="p-4">
-            <p className="text-xs text-slate-500">الصافي المتبقي</p>
-            <p className="mt-1 text-lg font-bold text-navy-800">{netAfterLoans.toLocaleString('ar-EG')} ج.م</p>
+            <p className="text-xs text-slate-500">الصافي المستحق</p>
+            <p className="mt-1 text-lg font-bold text-navy-800">{netPay.toLocaleString('ar-EG')} ج.م</p>
           </Card>
         </div>
 
-        <Card className="space-y-3 p-4">
-          <h2 className="font-bold text-navy-800">سجل السلف</h2>
-          <table className="w-full text-right text-sm">
-            <thead className="bg-slate-50 text-slate-500">
-              <tr>
-                <th className="p-2">التاريخ</th>
-                <th className="p-2">قيمة السلفة</th>
-                <th className="p-2">الحالة</th>
-              </tr>
-            </thead>
-            <tbody>
-              {loans.map((l) => (
-                <tr key={l.id} className="border-t border-slate-100">
-                  <td className="p-2">{l.startedAt}</td>
-                  <td className="p-2 font-semibold">{l.amount.toLocaleString('ar-EG')} ج.م</td>
-                  <td className="p-2">
-                    <Badge tone={l.status === 'active' ? 'warning' : 'success'}>
-                      {l.status === 'active' ? 'مخصومة' : 'مسددة'}
-                    </Badge>
-                  </td>
-                </tr>
-              ))}
-              {loans.length === 0 && (
-                <tr>
-                  <td colSpan={3} className="p-3 text-center text-slate-400">لا توجد سلف مسجلة لهذا الموظف</td>
-                </tr>
+        {modalMode && (
+          <Modal
+            title={
+              modalMode === 'loan'
+                ? `تسجيل سلفة: ${selected.fullName}`
+                : modalMode === 'overtime'
+                  ? `تسجيل ساعات إضافية: ${selected.fullName}`
+                  : `تسجيل مكافأة: ${selected.fullName}`
+            }
+            onClose={() => setModalMode(null)}
+          >
+            <div className="space-y-3 text-sm">
+              <p className="text-xs text-slate-500">التاريخ: {new Date().toLocaleDateString('ar-EG')} (يُسجّل تلقائياً)</p>
+
+              {modalMode === 'overtime' ? (
+                <>
+                  <Input placeholder="عدد الساعات الإضافية" value={modalHours} onChange={(e) => setModalHours(e.target.value)} />
+                  <Input placeholder="سعر الساعة الإضافية (ج.م)" value={modalRate} onChange={(e) => setModalRate(e.target.value)} />
+                  {Number(modalHours) > 0 && Number(modalRate) > 0 && (
+                    <p className="rounded bg-slate-50 p-2 text-xs font-bold text-navy-800">
+                      إجمالي الإضافي: {(Number(modalHours) * Number(modalRate)).toLocaleString('ar-EG')} ج.م
+                    </p>
+                  )}
+                </>
+              ) : (
+                <>
+                  <Input
+                    placeholder={modalMode === 'loan' ? 'مبلغ السلفة (ج.م)' : 'قيمة المكافأة (ج.م)'}
+                    value={modalAmount}
+                    onChange={(e) => setModalAmount(e.target.value)}
+                  />
+                  {modalMode === 'bonus' && (
+                    <Input placeholder="سبب المكافأة (اختياري)" value={modalReason} onChange={(e) => setModalReason(e.target.value)} />
+                  )}
+                </>
               )}
-            </tbody>
-          </table>
-        </Card>
 
-        {loanOpen && (
-          <Modal title={`تسجيل سلفة لـ: ${selected.fullName}`} onClose={() => setLoanOpen(false)}>
-            <div className="space-y-3">
-              <p className="text-xs text-slate-500">
-                تاريخ السلفة: {new Date().toLocaleDateString('ar-EG')} (يُسجّل تلقائياً)
-              </p>
-              <Input
-                placeholder="مبلغ السلفة (ج.م)"
-                value={loanAmount}
-                onChange={(e) => setLoanAmount(e.target.value)}
-              />
-              <Button onClick={submitLoan}>تأكيد السلفة</Button>
-            </div>
-          </Modal>
-        )}
-
-        {editing && (
-          <Modal title={`تعديل: ${editing.fullName}`} onClose={() => setEditing(null)}>
-            <div className="space-y-3">
-              <Input placeholder="الاسم بالكامل" value={editForm.fullName} onChange={(e) => setEditForm({ ...editForm, fullName: e.target.value })} />
-              <Input placeholder="المسمى الوظيفي" value={editForm.jobTitle} onChange={(e) => setEditForm({ ...editForm, jobTitle: e.target.value })} />
-              <Input placeholder="الهاتف" value={editForm.phone} onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })} />
-              <Input placeholder="العنوان" value={editForm.address} onChange={(e) => setEditForm({ ...editForm, address: e.target.value })} />
-              <Input type="date" value={editForm.employmentDate} onChange={(e) => setEditForm({ ...editForm, employmentDate: e.target.value })} />
-              <Input placeholder="الراتب الأساسي" value={editForm.basicSalary} onChange={(e) => setEditForm({ ...editForm, basicSalary: e.target.value })} />
-              <Button onClick={submitEdit}>حفظ التعديلات</Button>
+              <Button onClick={submitActionModal}>حفظ</Button>
             </div>
           </Modal>
         )}
@@ -282,21 +278,20 @@ export function EmployeesPage() {
     (e) =>
       e.fullName.toLowerCase().includes(q) ||
       e.code.toLowerCase().includes(q) ||
-      e.jobTitle.toLowerCase().includes(q) ||
-      e.phone.toLowerCase().includes(q)
+      e.jobTitle.toLowerCase().includes(q)
   );
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-xl font-bold text-navy-800">الموظفون</h1>
+        <h1 className="text-xl font-bold text-navy-800">الموظفون والحضور</h1>
         <Button onClick={openCreate}>+ إضافة موظف</Button>
       </div>
 
       {errorMsg && <p className="rounded bg-red-50 p-3 text-sm text-red-700">{errorMsg}</p>}
 
       <Input
-        placeholder="بحث بالاسم أو الكود أو الوظيفة أو الهاتف"
+        placeholder="بحث بالاسم أو الكود أو الوظيفة"
         value={search}
         onChange={(e) => setSearch(e.target.value)}
         className="max-w-sm"
@@ -309,37 +304,44 @@ export function EmployeesPage() {
               <th className="p-3">الكود</th>
               <th className="p-3">الاسم</th>
               <th className="p-3">الوظيفة</th>
-              <th className="p-3">الراتب الأساسي</th>
-              <th className="p-3">السلف</th>
-              <th className="p-3">الحالة</th>
+              <th className="p-3">الأساسي</th>
+              <th className="p-3">الصافي الحالي</th>
+              <th className="p-3">الحضور اليومي (10 س)</th>
+              <th className="p-3">حذف</th>
             </tr>
           </thead>
           <tbody>
-            {filtered.map((emp) => (
-              <tr
-                key={emp.id}
-                onDoubleClick={() => openProfile(emp)}
-                className="cursor-pointer border-t border-slate-100 hover:bg-slate-50"
-              >
-                <td className="p-3">{emp.code}</td>
-                <td className="p-3 font-medium text-navy-800">
-                  <button type="button" onClick={() => openProfile(emp)} className="hover:underline">
-                    {emp.fullName}
-                  </button>
-                </td>
-                <td className="p-3">{emp.jobTitle || '—'}</td>
-                <td className="p-3">{emp.basicSalary.toLocaleString('ar-EG')} ج.م</td>
-                <td className="p-3 text-red-700">{emp.totalLoans.toLocaleString('ar-EG')} ج.م</td>
-                <td className="p-3">
-                  <Badge tone={emp.status === 'active' ? 'success' : 'danger'}>
-                    {emp.status === 'active' ? 'نشط' : 'معطل'}
-                  </Badge>
-                </td>
-              </tr>
-            ))}
+            {filtered.map((emp) => {
+              const net = emp.basicSalary + emp.totalOvertime + emp.totalBonuses - emp.totalLoans;
+              return (
+                <tr key={emp.id} className="border-t border-slate-100 hover:bg-slate-50">
+                  <td className="p-3">{emp.code}</td>
+                  <td className="p-3 font-medium text-navy-800">
+                    <button type="button" onClick={() => setSelected(emp)} className="hover:underline">
+                      {emp.fullName}
+                    </button>
+                  </td>
+                  <td className="p-3">{emp.jobTitle || '—'}</td>
+                  <td className="p-3">{emp.basicSalary.toLocaleString('ar-EG')} ج.م</td>
+                  <td className="p-3 font-bold text-navy-800">{net.toLocaleString('ar-EG')} ج.م</td>
+                  <td className="p-3">
+                    {emp.presentToday ? (
+                      <Badge tone="success">حضر اليوم ({emp.attendanceDays} يوم)</Badge>
+                    ) : (
+                      <Button variant="secondary" onClick={() => handleMarkPresent(emp)}>
+                        تسجيل حضور
+                      </Button>
+                    )}
+                  </td>
+                  <td className="p-3">
+                    <Button variant="danger" onClick={() => handleDelete(emp)}>حذف</Button>
+                  </td>
+                </tr>
+              );
+            })}
             {filtered.length === 0 && (
               <tr>
-                <td colSpan={6} className="p-4 text-center text-slate-400">لا يوجد موظفون مسجلون</td>
+                <td colSpan={7} className="p-4 text-center text-slate-400">لا يوجد موظفون مسجلون</td>
               </tr>
             )}
           </tbody>
@@ -356,6 +358,7 @@ export function EmployeesPage() {
             <Input placeholder="العنوان" value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} />
             <Input type="date" value={form.employmentDate} onChange={(e) => setForm({ ...form, employmentDate: e.target.value })} />
             <Input placeholder="الراتب الأساسي (ج.م)" value={form.basicSalary} onChange={(e) => setForm({ ...form, basicSalary: e.target.value })} />
+            <Input placeholder="سعر الساعة الإضافية (ج.م)" value={form.overtimeHourlyRate} onChange={(e) => setForm({ ...form, overtimeHourlyRate: e.target.value })} />
             <Button onClick={submitCreate}>حفظ</Button>
           </div>
         </Modal>

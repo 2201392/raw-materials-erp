@@ -74,4 +74,14 @@ export const warehousesService = {
     const map = demoStore.get<Record<string, { productName: string; quantity: number; unit: string }[]>>('stockByWarehouse', {});
     return map[warehouseId] ?? [];
   },
+
+  async remove(id: string): Promise<void> {
+    if (isRealMode && supabase) {
+      const { error } = await supabase.from('warehouses').delete().eq('id', id);
+      if (error) throw error;
+      return;
+    }
+    const list = demoStore.get<Warehouse[]>('warehouses', []);
+    demoStore.set('warehouses', list.filter((w) => w.id !== id));
+  }
 };

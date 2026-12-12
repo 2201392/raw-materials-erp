@@ -25,12 +25,27 @@ export function WarehousesPage() {
   const [form, setForm] = useState({ code: '', name: '' });
 
   const [creatingProduct, setCreatingProduct] = useState(false);
-  const [productForm, setProductForm] = useState({ code: '', name: '', baseUnitId: '' });
+  const [productForm, setProductForm] = useState({
+    code: '',
+    name: '',
+    baseUnitId: '',
+    packUnitId: '',
+    packsPerBaseUnit: '',
+  });
 
   const [selected, setSelected] = useState<Warehouse | null>(null);
   const [stock, setStock] = useState<WarehouseStockRow[]>([]);
-  const [adjForm, setAdjForm] = useState({ productId: '', delta: '', unitCost: '', reason: '' });
+  const [adjForm, setAdjForm] = useState({
+    productId: '',
+    inputMode: 'base' as 'base' | 'pack',
+    qtyInput: '',
+    unitCost: '',
+    reason: '',
+  });
   const [trForm, setTrForm] = useState({ toWarehouseId: '', productId: '', qty: '' });
+
+  const [editingItem, setEditingItem] = useState<WarehouseStockRow | null>(null);
+  const [editItemForm, setEditItemForm] = useState({ name: '', qty: '', cost: '' });
 
   async function refresh() {
     try {
@@ -70,7 +85,7 @@ export function WarehousesPage() {
     setStock(rows);
     const firstProdId = rows[0]?.productId ?? products[0]?.id ?? '';
     const otherWhId = warehouses.find((item) => item.id !== w.id && item.isActive)?.id ?? '';
-    setAdjForm({ productId: firstProdId, delta: '', unitCost: '', reason: '' });
+    setAdjForm({ productId: firstProdId, inputMode: 'base', qtyInput: '', unitCost: '', reason: '' });
     setTrForm({ toWarehouseId: otherWhId, productId: rows[0]?.productId ?? '', qty: '' });
   }
 
@@ -92,10 +107,13 @@ export function WarehousesPage() {
 
   function openCreateProduct() {
     setErrorMsg('');
+    const tonUnit = units.find((u) => u.code === 'ton') ?? units[0];
     setProductForm({
       code: nextCode('PRD', products.map((p) => p.code)),
       name: '',
-      baseUnitId: units[0]?.id ?? '',
+      baseUnitId: tonUnit?.id ?? '',
+      packUnitId: '',
+      packsPerBaseUnit: '',
     });
     setCreatingProduct(true);
   }
@@ -117,12 +135,23 @@ export function WarehousesPage() {
 
   async function submitCreateProduct() {
     if (!productForm.code.trim() || !productForm.name.trim() || !productForm.baseUnitId) {
-      setErrorMsg('اكتبي كود الخامة واسمها واختاري الوحدة');
+      setErrorMsg('اكتبي كود الخامة واسمها واختاري الوحدة الأساسية');
+      return;
+    }
+    const count = Number(productForm.packsPerBaseUnit);
+    if (productForm.packUnitId && (!Number.isFinite(count) || count <= 0)) {
+      setErrorMsg('اكتبي عدد الشكاير أو الكراتين في الوحدة الأساسية (مثال: 40)');
       return;
     }
     try {
       setErrorMsg('');
-      await inventoryService.createProduct(productForm);
+      await inventoryService.createProduct({
+        code: productForm.code,
+        name: productForm.name,
+        baseUnitId: productForm.baseUnitId,
+        packUnitId: productForm.packUnitId || undefined,
+        packsPerBaseUnit: productForm.packUnitId ? count : undefined,
+      });
       setCreatingProduct(false);
       await refresh();
     } catch (err) {
@@ -140,10 +169,16 @@ export function WarehousesPage() {
     }
   }
 
+  const chosenAdjProduct = products.find((p) => p.id === adjForm.productId);
+  const rawInputQty = Number(adjForm.qtyInput) || 0;
+  const convertedBaseDelta =
+    adjForm.inputMode === 'pack' && chosenAdjProduct?.packsPerBaseUnit
+      ? rawInputQty / chosenAdjProduct.packsPerBaseUnit
+      : rawInputQty;
+
   async function submitAdjustment() {
     if (!selected) return;
-    const delta = Number(adjForm.delta);
-    if (!adjForm.productId || !Number.isFinite(delta) || delta === 0) {
+    if (!adjForm.productId || !Number.isFinite(convertedBaseDelta) || convertedBaseDelta === 0) {
       setErrorMsg('اختاري الخامة واكتبي كمية موجبة أو سالبة لا تساوي صفراً');
       return;
     }
@@ -152,7 +187,7 @@ export function WarehousesPage() {
       await inventoryService.adjustStock({
         warehouseId: selected.id,
         productId: adjForm.productId,
-        delta,
+        delta: Number(convertedBaseDelta.toFixed(3)),
         reason: adjForm.reason,
         unitCost: adjForm.unitCost.trim() ? Number(adjForm.unitCost) : undefined,
       });
@@ -180,6 +215,53 @@ export function WarehousesPage() {
       await loadWarehouseView(selected);
     } catch (err) {
       setErrorMsg(getErrMsg(err, 'تعذر تحويل البضاعة'));
+    }
+  }
+
+  function openEditStockItem(row: WarehouseStockRow) {
+    setErrorMsg('');
+    setEditingItem(row);
+    setEditItemForm({
+      name: row.productName,
+      qty: String(row.quantity),
+      cost: String(row.averageCost),
+    });
+  }
+
+  async function submitEditStockItem() {
+    if (!selected || !editingItem) return;
+    const newQty = Number(editItemForm.qty);
+    const newCost = Number(editItemForm.cost);
+    if (!editItemForm.name.trim() || !Number.isFinite(newQty) || newQty < 0 || !Number.isFinite(newCost) || newCost < 0) {
+      setErrorMsg('تأكدي من الاسم والكمية والسعر بشكل صحيح');
+      return;
+    }
+    try {
+      setErrorMsg('');
+      await inventoryService.updateWarehouseStockItem({
+        warehouseId: selected.id,
+        productId: editingItem.productId,
+        newName: editItemForm.name,
+        newQty,
+        newCost,
+      });
+      setEditingItem(null);
+      await refresh();
+      await loadWarehouseView(selected);
+    } catch (err) {
+      setErrorMsg(getErrMsg(err, 'تعذر تعديل الصنف في المخزن'));
+    }
+  }
+
+  async function handleRemoveStockItem(row: WarehouseStockRow) {
+    if (!selected) return;
+    if (!window.confirm(`حذف "${row.productName}" من ${selected.name}؟`)) return;
+    try {
+      setErrorMsg('');
+      await inventoryService.removeWarehouseStockItem(selected.id, row.productId);
+      await loadWarehouseView(selected);
+    } catch (err) {
+      setErrorMsg(getErrMsg(err, 'تعذر حذف الصنف من المخزن'));
     }
   }
 
@@ -227,22 +309,27 @@ export function WarehousesPage() {
               <tr>
                 <th className="p-3">الصنف</th>
                 <th className="p-3">الكمية</th>
-                <th className="p-3">متوسط التكلفة</th>
+                <th className="p-3">سعر الوحدة</th>
                 <th className="p-3">القيمة</th>
+                <th className="p-3">إجراءات</th>
               </tr>
             </thead>
             <tbody>
               {stock.map((s) => (
                 <tr key={s.productId} className="border-t border-slate-100">
-                  <td className="p-3">{s.productName}</td>
+                  <td className="p-3 font-medium text-navy-800">{s.productName}</td>
                   <td className="p-3">{s.quantity.toLocaleString('ar-EG')} {s.unit}</td>
                   <td className="p-3">{s.averageCost.toLocaleString('ar-EG')} ج.م</td>
                   <td className="p-3">{s.totalValue.toLocaleString('ar-EG')} ج.م</td>
+                  <td className="p-3 space-x-2 space-x-reverse">
+                    <Button variant="secondary" onClick={() => openEditStockItem(s)}>تعديل</Button>
+                    <Button variant="danger" onClick={() => handleRemoveStockItem(s)}>حذف</Button>
+                  </td>
                 </tr>
               ))}
               {stock.length === 0 && (
                 <tr>
-                  <td colSpan={4} className="p-4 text-center text-slate-400">المخزن فارغ حالياً</td>
+                  <td colSpan={5} className="p-4 text-center text-slate-400">المخزن فارغ حالياً</td>
                 </tr>
               )}
             </tbody>
@@ -251,23 +338,69 @@ export function WarehousesPage() {
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <Card className="space-y-3 p-4">
-            <h2 className="text-sm font-bold text-navy-800">تسوية كمية (+ إضافة / - خصم)</h2>
+            <h2 className="text-sm font-bold text-navy-800">إضافة / تسوية كمية</h2>
             <select
               className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
               value={adjForm.productId}
-              onChange={(e) => setAdjForm({ ...adjForm, productId: e.target.value })}
+              onChange={(e) => setAdjForm({ ...adjForm, productId: e.target.value, inputMode: 'base' })}
             >
               <option value="">اختاري الخامة</option>
               {products.map((p) => (
-                <option key={p.id} value={p.id}>{p.code} — {p.name}</option>
+                <option key={p.id} value={p.id}>
+                  {p.code} — {p.name} ({p.unitName}{p.packUnitName ? ` · ${p.packsPerBaseUnit} ${p.packUnitName}` : ''})
+                </option>
               ))}
             </select>
+
+            {chosenAdjProduct?.packUnitName && (
+              <div className="flex gap-2 text-xs">
+                <Button
+                  variant={adjForm.inputMode === 'base' ? 'primary' : 'secondary'}
+                  onClick={() => setAdjForm({ ...adjForm, inputMode: 'base' })}
+                >
+                  الإدخال بـ ({chosenAdjProduct.unitName})
+                </Button>
+                <Button
+                  variant={adjForm.inputMode === 'pack' ? 'primary' : 'secondary'}
+                  onClick={() => setAdjForm({ ...adjForm, inputMode: 'pack' })}
+                >
+                  الإدخال بـ ({chosenAdjProduct.packUnitName})
+                </Button>
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-2">
-              <Input placeholder="الكمية (50 أو -5)" value={adjForm.delta} onChange={(e) => setAdjForm({ ...adjForm, delta: e.target.value })} />
-              <Input placeholder="تكلفة الوحدة (اختياري)" value={adjForm.unitCost} onChange={(e) => setAdjForm({ ...adjForm, unitCost: e.target.value })} />
+              <Input
+                placeholder={
+                  adjForm.inputMode === 'pack' && chosenAdjProduct?.packUnitName
+                    ? `عدد (${chosenAdjProduct.packUnitName})`
+                    : `الكمية (${chosenAdjProduct?.unitName ?? 'وحدة'})`
+                }
+                value={adjForm.qtyInput}
+                onChange={(e) => setAdjForm({ ...adjForm, qtyInput: e.target.value })}
+              />
+              <Input
+                placeholder={`سعر الـ ${chosenAdjProduct?.unitName ?? 'وحدة'}`}
+                value={adjForm.unitCost}
+                onChange={(e) => setAdjForm({ ...adjForm, unitCost: e.target.value })}
+              />
             </div>
-            <Input placeholder="سبب التسوية" value={adjForm.reason} onChange={(e) => setAdjForm({ ...adjForm, reason: e.target.value })} />
-            <Button variant="secondary" onClick={submitAdjustment}>تسجيل التسوية</Button>
+
+            {adjForm.inputMode === 'pack' && chosenAdjProduct?.packUnitName && rawInputQty !== 0 && (
+              <p className="rounded bg-slate-50 p-2 text-xs text-navy-800">
+                المعادل تلقائياً: <strong>{Number(convertedBaseDelta.toFixed(3))} {chosenAdjProduct.unitName}</strong>
+                {Number(adjForm.unitCost) > 0 && (
+                  <> · الإجمالي: <strong>{(convertedBaseDelta * Number(adjForm.unitCost)).toLocaleString('ar-EG')} ج.م</strong></>
+                )}
+              </p>
+            )}
+
+            <Input
+              placeholder="ملاحظة / سبب (اختياري)"
+              value={adjForm.reason}
+              onChange={(e) => setAdjForm({ ...adjForm, reason: e.target.value })}
+            />
+            <Button variant="secondary" onClick={submitAdjustment}>تسجيل في المخزن</Button>
           </Card>
 
           <Card className="space-y-3 p-4">
@@ -297,11 +430,35 @@ export function WarehousesPage() {
           </Card>
         </div>
 
+        {editingItem && (
+          <Modal title={`تعديل الصنف في ${selected.name}`} onClose={() => setEditingItem(null)}>
+            <div className="space-y-3">
+              <Input
+                placeholder="اسم الخامة"
+                value={editItemForm.name}
+                onChange={(e) => setEditItemForm({ ...editItemForm, name: e.target.value })}
+              />
+              <Input
+                placeholder={`الكمية (${editingItem.unit})`}
+                value={editItemForm.qty}
+                onChange={(e) => setEditItemForm({ ...editItemForm, qty: e.target.value })}
+              />
+              <Input
+                placeholder={`سعر الـ ${editingItem.unit} (ج.م)`}
+                value={editItemForm.cost}
+                onChange={(e) => setEditItemForm({ ...editItemForm, cost: e.target.value })}
+              />
+              <Button onClick={submitEditStockItem}>حفظ التعديل</Button>
+            </div>
+          </Modal>
+        )}
+
         {creatingProduct && (
           <Modal title="تعريف خامة جديدة" onClose={() => setCreatingProduct(false)}>
-            <div className="space-y-3">
+            <div className="space-y-3 text-sm">
               <Input placeholder="كود الخامة" value={productForm.code} onChange={(e) => setProductForm({ ...productForm, code: e.target.value })} />
               <Input placeholder="اسم الخامة" value={productForm.name} onChange={(e) => setProductForm({ ...productForm, name: e.target.value })} />
+              <label className="block text-xs text-slate-500">الوحدة الأساسية (للحساب والتسعير)</label>
               <select
                 className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
                 value={productForm.baseUnitId}
@@ -311,6 +468,26 @@ export function WarehousesPage() {
                   <option key={u.id} value={u.id}>{u.nameAr} ({u.code})</option>
                 ))}
               </select>
+
+              <label className="block text-xs text-slate-500">وحدة تعبئة فرعية (اختياري: شيكارة / كرتونة)</label>
+              <select
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                value={productForm.packUnitId}
+                onChange={(e) => setProductForm({ ...productForm, packUnitId: e.target.value })}
+              >
+                <option value="">بدون وحدة تعبئة</option>
+                {units.filter((u) => u.id !== productForm.baseUnitId).map((u) => (
+                  <option key={u.id} value={u.id}>{u.nameAr}</option>
+                ))}
+              </select>
+
+              {productForm.packUnitId && (
+                <Input
+                  placeholder="كام وحدة تعبئة تساوي 1 وحدة أساسية؟ (مثال: 40)"
+                  value={productForm.packsPerBaseUnit}
+                  onChange={(e) => setProductForm({ ...productForm, packsPerBaseUnit: e.target.value })}
+                />
+              )}
               <Button onClick={submitCreateProduct}>حفظ الخامة</Button>
             </div>
           </Modal>
@@ -334,22 +511,18 @@ export function WarehousesPage() {
       {errorMsg && <p className="rounded bg-red-50 p-3 text-sm text-red-700">{errorMsg}</p>}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {warehouses.map((w) => (
-  <Card key={w.id} className="p-4 transition hover:border-navy-300">
-    <div onDoubleClick={() => openWarehouse(w)} className="cursor-pointer">
-      <div className="flex items-center justify-between">
-        <button
-          type="button"
-          onClick={() => openWarehouse(w)}
-          className="font-bold text-navy-800 hover:underline"
-        >
-          {w.name}
-        </button>
-        <Badge tone={w.isActive ? 'success' : 'danger'}>{w.isActive ? 'نشط' : 'معطل'}</Badge>
-      </div>
-      <p className="mt-1 text-xs text-slate-400">{w.code}</p>
-    </div>
-  </Card>
-))}
+          <Card key={w.id} className="p-4 transition hover:border-navy-300">
+            <div onDoubleClick={() => openWarehouse(w)} className="cursor-pointer">
+              <div className="flex items-center justify-between">
+                <button type="button" onClick={() => openWarehouse(w)} className="font-bold text-navy-800 hover:underline">
+                  {w.name}
+                </button>
+                <Badge tone={w.isActive ? 'success' : 'danger'}>{w.isActive ? 'نشط' : 'معطل'}</Badge>
+              </div>
+              <p className="mt-1 text-xs text-slate-400">{w.code}</p>
+            </div>
+          </Card>
+        ))}
       </div>
 
       {creating && (
@@ -364,9 +537,10 @@ export function WarehousesPage() {
 
       {creatingProduct && (
         <Modal title="تعريف خامة جديدة" onClose={() => setCreatingProduct(false)}>
-          <div className="space-y-3">
+          <div className="space-y-3 text-sm">
             <Input placeholder="كود الخامة" value={productForm.code} onChange={(e) => setProductForm({ ...productForm, code: e.target.value })} />
             <Input placeholder="اسم الخامة" value={productForm.name} onChange={(e) => setProductForm({ ...productForm, name: e.target.value })} />
+            <label className="block text-xs text-slate-500">الوحدة الأساسية (للحساب والتسعير)</label>
             <select
               className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
               value={productForm.baseUnitId}
@@ -376,6 +550,26 @@ export function WarehousesPage() {
                 <option key={u.id} value={u.id}>{u.nameAr} ({u.code})</option>
               ))}
             </select>
+
+            <label className="block text-xs text-slate-500">وحدة تعبئة فرعية (اختياري: شيكارة / كرتونة)</label>
+            <select
+              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+              value={productForm.packUnitId}
+              onChange={(e) => setProductForm({ ...productForm, packUnitId: e.target.value })}
+            >
+              <option value="">بدون وحدة تعبئة</option>
+              {units.filter((u) => u.id !== productForm.baseUnitId).map((u) => (
+                <option key={u.id} value={u.id}>{u.nameAr}</option>
+              ))}
+            </select>
+
+            {productForm.packUnitId && (
+              <Input
+                placeholder="كام وحدة تعبئة تساوي 1 وحدة أساسية؟ (مثال: 40)"
+                value={productForm.packsPerBaseUnit}
+                onChange={(e) => setProductForm({ ...productForm, packsPerBaseUnit: e.target.value })}
+              />
+            )}
             <Button onClick={submitCreateProduct}>حفظ الخامة</Button>
           </div>
         </Modal>

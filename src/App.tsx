@@ -8,6 +8,7 @@ import { DashboardPage } from './modules/dashboard/DashboardPage';
 import { CustomersPage } from './modules/customers/CustomersPage';
 import { SuppliersPage } from './modules/suppliers/SuppliersPage';
 import { WarehousesPage } from './modules/warehouses/WarehousesPage';
+import { ProductsPage } from './modules/products/ProductsPage';
 import { EmployeesPage } from './modules/employees/EmployeesPage';
 import { InventoryPage } from './modules/inventory/InventoryPage';
 import { SalesInvoicesPage } from './modules/sales/SalesInvoicesPage';
@@ -20,6 +21,7 @@ const PHASE1_PAGES: Partial<Record<ModuleKey, () => JSX.Element>> = {
   customers: CustomersPage,
   suppliers: SuppliersPage,
   warehouses: WarehousesPage,
+  products: ProductsPage,
   employees: EmployeesPage,
   inventoryManagement: InventoryPage,
   salesInvoices: SalesInvoicesPage,
