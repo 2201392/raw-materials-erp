@@ -14,7 +14,8 @@ export function ProductsPage() {
   const [search, setSearch] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
-  const [creating, setCreating] = useState(false);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState({
     code: '',
     name: '',
@@ -44,6 +45,7 @@ export function ProductsPage() {
 
   function openCreate() {
     setErrorMsg('');
+    setEditingId(null);
     const tonUnit = units.find((u) => u.code === 'ton') ?? units[0];
     setForm({
       code: nextCode('PRD', products.map((p) => p.code)),
@@ -53,38 +55,64 @@ export function ProductsPage() {
       packUnitId: '',
       packsPerBaseUnit: '',
     });
-    setCreating(true);
+    setModalOpen(true);
   }
 
-  async function submitCreate() {
+  function openEdit(p: ProductOption) {
+    setErrorMsg('');
+    setEditingId(p.id);
+    setForm({
+      code: p.code,
+      name: p.name,
+      defaultPrice: p.defaultPrice ? String(p.defaultPrice) : '',
+      baseUnitId: p.baseUnitId ?? units[0]?.id ?? '',
+      packUnitId: p.packUnitId ?? '',
+      packsPerBaseUnit: p.packsPerBaseUnit ? String(p.packsPerBaseUnit) : '',
+    });
+    setModalOpen(true);
+  }
+
+  async function submitForm() {
     if (!form.code.trim() || !form.name.trim() || !form.baseUnitId) {
       setErrorMsg('اكتبي كود الخامة واسمها واختاري الوحدة الأساسية');
       return;
     }
     const count = Number(form.packsPerBaseUnit);
     if (form.packUnitId && (!Number.isFinite(count) || count <= 0)) {
-      setErrorMsg('اكتبي عدد الكراتين أو الشكاير في الوحدة الأساسية (مثال: 40)');
+      setErrorMsg('اكتبي عدد الوحدات الفرعية في الوحدة الأساسية (مثال: 40 أو 1000)');
       return;
     }
     try {
       setErrorMsg('');
-      const created = await inventoryService.createProduct({
-        code: form.code,
-        name: form.name,
-        baseUnitId: form.baseUnitId,
-        packUnitId: form.packUnitId || undefined,
-        packsPerBaseUnit: form.packUnitId ? count : undefined,
-      });
-      if (supabase && Number(form.defaultPrice) > 0) {
-        await supabase
-          .from('products')
-          .update({ default_unit_price: Number(form.defaultPrice) })
-          .eq('id', created.id);
+      if (editingId) {
+        await inventoryService.updateProduct({
+          id: editingId,
+          code: form.code,
+          name: form.name,
+          baseUnitId: form.baseUnitId,
+          defaultPrice: Number(form.defaultPrice) || 0,
+          packUnitId: form.packUnitId || undefined,
+          packsPerBaseUnit: form.packUnitId ? count : undefined,
+        });
+      } else {
+        const created = await inventoryService.createProduct({
+          code: form.code,
+          name: form.name,
+          baseUnitId: form.baseUnitId,
+          packUnitId: form.packUnitId || undefined,
+          packsPerBaseUnit: form.packUnitId ? count : undefined,
+        });
+        if (supabase && Number(form.defaultPrice) > 0) {
+          await supabase
+            .from('products')
+            .update({ default_unit_price: Number(form.defaultPrice) })
+            .eq('id', created.id);
+        }
       }
-      setCreating(false);
+      setModalOpen(false);
       await refresh();
     } catch (err) {
-      setErrorMsg((err as { message?: string } | null)?.message || 'تعذر حفظ الخامة');
+      setErrorMsg((err as { message?: string } | null)?.message || 'تعذر حفظ بيانات الخامة');
     }
   }
 
@@ -132,8 +160,9 @@ export function ProductsPage() {
               <th className="p-3">الكود</th>
               <th className="p-3">اسم الخامة</th>
               <th className="p-3">الوحدة الأساسية</th>
+              <th className="p-3">السعر الافتراضي</th>
               <th className="p-3">وحدة التعبئة</th>
-              <th className="p-3">إجراء</th>
+              <th className="p-3">إجراءات</th>
             </tr>
           </thead>
           <tbody>
@@ -143,30 +172,34 @@ export function ProductsPage() {
                 <td className="p-3 font-medium text-navy-800">{p.name}</td>
                 <td className="p-3">{p.unitName}</td>
                 <td className="p-3">
-                  {p.packUnitName ? `${p.packsPerBaseUnit} ${p.packUnitName} = 1 ${p.unitName}` : '—'}
+                  {p.defaultPrice ? `${p.defaultPrice.toLocaleString('ar-EG')} ج.م` : '—'}
                 </td>
                 <td className="p-3">
+                  {p.packUnitName ? `${p.packsPerBaseUnit} ${p.packUnitName} = 1 ${p.unitName}` : '—'}
+                </td>
+                <td className="p-3 space-x-2 space-x-reverse">
+                  <Button variant="secondary" onClick={() => openEdit(p)}>تعديل</Button>
                   <Button variant="danger" onClick={() => deleteProduct(p)}>حذف</Button>
                 </td>
               </tr>
             ))}
             {filtered.length === 0 && (
               <tr>
-                <td colSpan={5} className="p-4 text-center text-slate-400">لا توجد خامات مسجلة</td>
+                <td colSpan={6} className="p-4 text-center text-slate-400">لا توجد خامات مسجلة</td>
               </tr>
             )}
           </tbody>
         </table>
       </Card>
 
-      {creating && (
-        <Modal title="تعريف خامة جديدة" onClose={() => setCreating(false)}>
+      {modalOpen && (
+        <Modal title={editingId ? 'تعديل بيانات الخامة' : 'تعريف خامة جديدة'} onClose={() => setModalOpen(false)}>
           <div className="space-y-3 text-sm">
             <Input placeholder="كود الخامة" value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} />
             <Input placeholder="اسم الخامة (مثال: كاكاو ماليزي)" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
             <Input placeholder="السعر الافتراضي للوحدة (اختياري)" value={form.defaultPrice} onChange={(e) => setForm({ ...form, defaultPrice: e.target.value })} />
 
-            <label className="block text-xs text-slate-500">الوحدة الأساسية</label>
+            <label className="block text-xs text-slate-500">الوحدة الأساسية (كيلو / طن / شيكارة / كرتونة)</label>
             <select
               className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
               value={form.baseUnitId}
@@ -177,7 +210,7 @@ export function ProductsPage() {
               ))}
             </select>
 
-            <label className="block text-xs text-slate-500">وحدة تعبئة فرعية (شيكارة / كرتونة)</label>
+            <label className="block text-xs text-slate-500">وحدة تعبئة فرعية (اختياري: شيكارة / كرتونة / كيلو)</label>
             <select
               className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
               value={form.packUnitId}
@@ -191,12 +224,12 @@ export function ProductsPage() {
 
             {form.packUnitId && (
               <Input
-                placeholder="كام كرتونة أو شيكارة تساوي 1 وحدة أساسية؟ (مثال: 40)"
+                placeholder="كام وحدة فرعية تساوي 1 وحدة أساسية؟ (مثال: 40 أو 1000)"
                 value={form.packsPerBaseUnit}
                 onChange={(e) => setForm({ ...form, packsPerBaseUnit: e.target.value })}
               />
             )}
-            <Button onClick={submitCreate}>حفظ الخامة</Button>
+            <Button onClick={submitForm}>{editingId ? 'حفظ التعديلات' : 'حفظ الخامة'}</Button>
           </div>
         </Modal>
       )}

@@ -11,7 +11,10 @@ export interface ProductOption {
   id: string;
   code: string;
   name: string;
+  baseUnitId?: string;
   unitName: string;
+  defaultPrice?: number;
+  packUnitId?: string;
   packUnitName?: string;
   packsPerBaseUnit?: number; // مثال: 40 (يعني 40 كرتونة أو شيكارة = 1 طن)
 }
@@ -120,7 +123,9 @@ export const inventoryService = {
   async listProducts(): Promise<ProductOption[]> {
     const { data, error } = await db()
       .from('products')
-      .select('id, product_code, name, units(name_ar), unit_conversions(conversion_factor_to_base, units(name_ar))')
+      .select(
+        'id, product_code, name, base_unit_id, default_unit_price, units(name_ar), unit_conversions(unit_id, conversion_factor_to_base, units(name_ar))'
+      )
       .eq('is_active', true)
       .order('created_at');
     if (error) throw error;
@@ -129,7 +134,11 @@ export const inventoryService = {
       const baseUnit = Array.isArray(p.units) ? p.units[0] : p.units;
       const convs = Array.isArray(p.unit_conversions) ? p.unit_conversions : [];
       const firstConv = convs[0] as
-        | { conversion_factor_to_base?: number; units?: { name_ar?: string } | { name_ar?: string }[] }
+        | {
+            unit_id?: string;
+            conversion_factor_to_base?: number;
+            units?: { name_ar?: string } | { name_ar?: string }[];
+          }
         | undefined;
       const packUnit = Array.isArray(firstConv?.units) ? firstConv?.units[0] : firstConv?.units;
       const factor = Number(firstConv?.conversion_factor_to_base ?? 0);
@@ -138,7 +147,10 @@ export const inventoryService = {
         id: String(p.id),
         code: String(p.product_code),
         name: String(p.name),
+        baseUnitId: p.base_unit_id ? String(p.base_unit_id) : undefined,
         unitName: String((baseUnit as { name_ar?: string } | null)?.name_ar ?? 'طن'),
+        defaultPrice: Number(p.default_unit_price ?? 0) || 0,
+        packUnitId: firstConv?.unit_id ? String(firstConv.unit_id) : undefined,
         packUnitName: packUnit?.name_ar ? String(packUnit.name_ar) : undefined,
         packsPerBaseUnit: factor > 0 ? Math.round((1 / factor) * 1000) / 1000 : undefined,
       };
@@ -149,6 +161,7 @@ export const inventoryService = {
     code: string;
     name: string;
     baseUnitId: string;
+    defaultPrice?: number;
     packUnitId?: string;
     packsPerBaseUnit?: number;
   }): Promise<ProductOption> {
@@ -158,9 +171,10 @@ export const inventoryService = {
         product_code: input.code.trim(),
         name: input.name.trim(),
         base_unit_id: input.baseUnitId,
+        default_unit_price: Number(input.defaultPrice) || 0,
         is_active: true,
       })
-      .select('id, product_code, name, units(name_ar)')
+      .select('id, product_code, name, base_unit_id, default_unit_price, units(name_ar)')
       .single();
     if (error) throw error;
 
@@ -179,8 +193,44 @@ export const inventoryService = {
       id: String(data.id),
       code: String(data.product_code),
       name: String(data.name),
+      baseUnitId: data.base_unit_id ? String(data.base_unit_id) : undefined,
       unitName: String((unit as { name_ar?: string } | null)?.name_ar ?? 'طن'),
+      defaultPrice: Number(data.default_unit_price ?? 0) || 0,
     };
+  },
+
+  async updateProduct(input: {
+    id: string;
+    code: string;
+    name: string;
+    baseUnitId: string;
+    defaultPrice?: number;
+    packUnitId?: string;
+    packsPerBaseUnit?: number;
+  }): Promise<void> {
+    const { error } = await db()
+      .from('products')
+      .update({
+        product_code: input.code.trim(),
+        name: input.name.trim(),
+        base_unit_id: input.baseUnitId,
+        default_unit_price: Number(input.defaultPrice) || 0,
+      })
+      .eq('id', input.id);
+    if (error) throw error;
+
+    const { error: delErr } = await db().from('unit_conversions').delete().eq('product_id', input.id);
+    if (delErr) throw delErr;
+
+    if (input.packUnitId && input.packsPerBaseUnit && input.packsPerBaseUnit > 0) {
+      const factorToBase = 1 / input.packsPerBaseUnit;
+      const { error: convErr } = await db().from('unit_conversions').insert({
+        product_id: input.id,
+        unit_id: input.packUnitId,
+        conversion_factor_to_base: factorToBase,
+      });
+      if (convErr) throw convErr;
+    }
   },
 
   async warehouseStock(warehouseId: string): Promise<WarehouseStockRow[]> {
