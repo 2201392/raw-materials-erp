@@ -7,20 +7,55 @@ import {
   type WarehouseStockRow,
 } from '../../services/inventory.service';
 import { Button, Card, Badge, Input, Modal } from '../../components/ui';
+import {
+  PrintableInvoiceModal,
+  printInvoiceDocument,
+  type PrintableInvoiceData,
+} from '../../components/PrintableInvoiceModal';
 import type { Customer, Warehouse } from '../../types/core';
+
+type UnitLabel = 'unit' | 'carton' | 'bag' | 'kg' | 'ton';
+
+const UNIT_LABELS: Record<UnitLabel, string> = {
+  unit: 'وحدة المخزن',
+  carton: 'كرتونة',
+  bag: 'شيكارة',
+  kg: 'كيلو',
+  ton: 'طن',
+};
 
 interface DraftLine {
   productId: string;
   productName: string;
-  unit: string;
-  qty: number;
-  unitCost: number;
-  unitPrice: number;
+  unit: string; // وحدة المخزن الأساسية
+  unitLabel: UnitLabel; // وحدة البيع المختارة
+  factor: number; // كام وحدة مخزن في وحدة البيع (1 = نفس وحدة المخزن)
+  qty: number; // الكمية بوحدة البيع
+  unitCost: number; // تكلفة وحدة المخزن
+  unitPrice: number; // سعر وحدة البيع
+}
+
+function lineKey(l: Pick<DraftLine, 'productId' | 'unitLabel' | 'factor'>) {
+  return `${l.productId}|${l.unitLabel}|${l.factor}`;
 }
 
 function getErrMsg(err: unknown, fallback: string) {
   const e = err as { message?: string; details?: string } | null;
   return e?.message || e?.details || fallback;
+}
+
+function toPrintableInvoice(inv: UnifiedInvoiceRow, notes?: string): PrintableInvoiceData {
+  return {
+    invoiceNumber: inv.invoiceNumber,
+    direction: inv.direction,
+    invoiceDate: inv.invoiceDate,
+    partyName: inv.partyName,
+    notes,
+    isDirect: inv.isDirect,
+    grandTotal: inv.grandTotal,
+    paidTotal: inv.paidTotal,
+    items: inv.items,
+  };
 }
 
 export function SalesInvoicesPage() {
@@ -32,6 +67,7 @@ export function SalesInvoicesPage() {
   const [errorMsg, setErrorMsg] = useState('');
 
   const [selected, setSelected] = useState<UnifiedInvoiceRow | null>(null);
+  const [printingInvoice, setPrintingInvoice] = useState<PrintableInvoiceData | null>(null);
   const [creating, setCreating] = useState(false);
 
   const [customerId, setCustomerId] = useState('');
@@ -40,8 +76,11 @@ export function SalesInvoicesPage() {
   const [lineProductId, setLineProductId] = useState('');
   const [lineQty, setLineQty] = useState('');
   const [linePrice, setLinePrice] = useState('');
+  const [lineUnitLabel, setLineUnitLabel] = useState<UnitLabel>('unit');
+  const [unitFactor, setUnitFactor] = useState('1'); // كام وحدة مخزن في وحدة البيع
   const [lines, setLines] = useState<DraftLine[]>([]);
   const [paidAmount, setPaidAmount] = useState('0');
+  const [invoiceNotes, setInvoiceNotes] = useState('');
   const [modalErr, setModalErr] = useState('');
 
   async function refresh() {
@@ -69,11 +108,17 @@ export function SalesInvoicesPage() {
     refresh();
   }, []);
 
+  function resetUnit() {
+    setLineUnitLabel('unit');
+    setUnitFactor('1');
+  }
+
   async function handleSelectWarehouse(newWhId: string) {
     setWarehouseId(newWhId);
     setLines([]);
     setLineQty('');
     setLinePrice('');
+    resetUnit();
     setModalErr('');
     if (!newWhId) {
       setWhStock([]);
@@ -96,19 +141,31 @@ export function SalesInvoicesPage() {
     const firstWh = warehouses.find((w) => w.isActive)?.id ?? '';
     setCustomerId(firstCust);
     setPaidAmount('0');
+    setInvoiceNotes('');
     setCreating(true);
     await handleSelectWarehouse(firstWh);
   }
 
+  function handleUnitLabelChange(next: UnitLabel) {
+    setLineUnitLabel(next);
+    if (next === 'unit') setUnitFactor('1');
+    setModalErr('');
+  }
+
   const chosenStock = whStock.find((s) => s.productId === lineProductId);
-  const alreadyAddedQty = lines
+  const numericFactor = lineUnitLabel === 'unit' ? 1 : Number(unitFactor) || 0;
+
+  // المستهلك من المخزن بوحدة المخزن الأساسية
+  const alreadyAddedBaseQty = lines
     .filter((l) => l.productId === lineProductId)
-    .reduce((sum, l) => sum + l.qty, 0);
-  const remainingAvailable = Math.max((chosenStock?.quantity ?? 0) - alreadyAddedQty, 0);
+    .reduce((sum, l) => sum + l.qty * l.factor, 0);
+  const remainingAvailable = Math.max((chosenStock?.quantity ?? 0) - alreadyAddedBaseQty, 0);
+
   const numericLineQty = Number(lineQty) || 0;
   const numericLinePrice = Number(linePrice) || 0;
-  const exceedsStock = Boolean(chosenStock) && numericLineQty > remainingAvailable;
-  const lineTotalCost = numericLineQty * (chosenStock?.averageCost ?? 0);
+  const lineBaseQty = numericLineQty * numericFactor;
+  const exceedsStock = Boolean(chosenStock) && lineBaseQty > remainingAvailable;
+  const lineTotalCost = lineBaseQty * (chosenStock?.averageCost ?? 0);
   const lineTotalSell = numericLineQty * numericLinePrice;
 
   function addLine() {
@@ -118,10 +175,14 @@ export function SalesInvoicesPage() {
       return;
     }
     if (!Number.isFinite(numericLineQty) || numericLineQty <= 0) {
-      setModalErr('اكتبي كمية أكبر من صفر');
+      setModalErr('اكتبي العدد أو الوزن أكبر من صفر');
       return;
     }
-    if (numericLineQty > remainingAvailable) {
+    if (!Number.isFinite(numericFactor) || numericFactor <= 0) {
+      setModalErr(`اكتبي كام ${chosenStock.unit} في ال${UNIT_LABELS[lineUnitLabel]} (أكبر من صفر)`);
+      return;
+    }
+    if (lineBaseQty > remainingAvailable) {
       setModalErr(`الكمية غير متوفرة في المخزن (المتاح: ${remainingAvailable} ${chosenStock.unit})`);
       return;
     }
@@ -130,8 +191,19 @@ export function SalesInvoicesPage() {
       return;
     }
 
+    const newLine: DraftLine = {
+      productId: chosenStock.productId,
+      productName: chosenStock.productName,
+      unit: chosenStock.unit,
+      unitLabel: lineUnitLabel,
+      factor: numericFactor,
+      qty: numericLineQty,
+      unitCost: chosenStock.averageCost,
+      unitPrice: numericLinePrice,
+    };
+
     setLines((prev) => {
-      const idx = prev.findIndex((l) => l.productId === chosenStock.productId);
+      const idx = prev.findIndex((l) => lineKey(l) === lineKey(newLine));
       if (idx >= 0) {
         const copy = [...prev];
         copy[idx] = {
@@ -141,24 +213,20 @@ export function SalesInvoicesPage() {
         };
         return copy;
       }
-      return [
-        ...prev,
-        {
-          productId: chosenStock.productId,
-          productName: chosenStock.productName,
-          unit: chosenStock.unit,
-          qty: numericLineQty,
-          unitCost: chosenStock.averageCost,
-          unitPrice: numericLinePrice,
-        },
-      ];
+      return [...prev, newLine];
     });
     setLineQty('');
   }
 
-  function removeLine(productId: string) {
-    setLines((prev) => prev.filter((l) => l.productId !== productId));
+  function removeLine(key: string) {
+    setLines((prev) => prev.filter((l) => lineKey(l) !== key));
   }
+
+  const draftCostTotal = lines.reduce((s, l) => s + l.qty * l.factor * l.unitCost, 0);
+  const draftSellTotal = lines.reduce((s, l) => s + l.qty * l.unitPrice, 0);
+  const paidNumeric = Number(paidAmount) || 0;
+  const remainingDraft = Math.max(draftSellTotal - paidNumeric, 0);
+  const overpaid = paidNumeric > draftSellTotal;
 
   async function submitCreate() {
     setModalErr('');
@@ -170,16 +238,26 @@ export function SalesInvoicesPage() {
       setModalErr('أضيفي صنفاً واحداً على الأقل لجدول الفاتورة');
       return;
     }
+    if (paidNumeric < 0) {
+      setModalErr('الدفعة لا يمكن أن تكون سالبة');
+      return;
+    }
+    if (overpaid) {
+      setModalErr('الدفعة أكبر من إجمالي الفاتورة');
+      return;
+    }
     try {
       await inventoryService.createSalesInvoiceMulti({
         customerId,
         warehouseId,
+        // الخصم من المخزن بوحدة المخزن الأساسية، والإجمالي ثابت:
+        // (qty × factor) × (price ÷ factor) = qty × price
         items: lines.map((l) => ({
           product_id: l.productId,
-          qty: l.qty,
-          unit_price: l.unitPrice,
+          qty: Number((l.qty * l.factor).toFixed(6)),
+          unit_price: Number((l.unitPrice / l.factor).toFixed(6)),
         })),
-        paidAmount: Number(paidAmount) || 0,
+        paidAmount: paidNumeric,
       });
       setCreating(false);
       await refresh();
@@ -189,14 +267,26 @@ export function SalesInvoicesPage() {
   }
 
   if (selected) {
+    const printableSelected = toPrintableInvoice(selected, invoiceNotes || undefined);
+
     return (
       <div className="space-y-4">
-        <div>
-          <Button variant="secondary" onClick={() => setSelected(null)}>← رجوع للفواتير</Button>
-          <h1 className="mt-2 text-xl font-bold text-navy-800">{selected.invoiceNumber}</h1>
-          <p className="text-xs text-slate-400">
-            {selected.direction === 'sale' ? 'العميل' : 'المورد'}: {selected.partyName} · التاريخ: {selected.invoiceDate}
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <Button variant="secondary" onClick={() => setSelected(null)}>← رجوع للفواتير</Button>
+            <h1 className="mt-2 text-xl font-bold text-navy-800">{selected.invoiceNumber}</h1>
+            <p className="text-xs text-slate-400">
+              {selected.direction === 'sale' ? 'العميل' : 'المورد'}: {selected.partyName} · التاريخ: {selected.invoiceDate}
+            </p>
+          </div>
+          <div className="flex gap-2">
+            <Button variant="secondary" onClick={() => setPrintingInvoice(printableSelected)}>
+              معاينة الطباعة
+            </Button>
+            <Button onClick={() => printInvoiceDocument(printableSelected)}>
+              طباعة الفاتورة
+            </Button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -240,6 +330,11 @@ export function SalesInvoicesPage() {
             </tbody>
           </table>
         </Card>
+
+        <PrintableInvoiceModal
+          invoice={printingInvoice}
+          onClose={() => setPrintingInvoice(null)}
+        />
       </div>
     );
   }
@@ -252,9 +347,6 @@ export function SalesInvoicesPage() {
       inv.partyName.toLowerCase().includes(q)
     );
   });
-
-  const draftCostTotal = lines.reduce((s, l) => s + l.qty * l.unitCost, 0);
-  const draftSellTotal = lines.reduce((s, l) => s + l.qty * l.unitPrice, 0);
 
   return (
     <div className="space-y-4">
@@ -292,6 +384,7 @@ export function SalesInvoicesPage() {
               <th className="p-3">العميل / المورد</th>
               <th className="p-3">التاريخ</th>
               <th className="p-3">الإجمالي</th>
+              <th className="p-3">طباعة</th>
             </tr>
           </thead>
           <tbody>
@@ -316,11 +409,19 @@ export function SalesInvoicesPage() {
                 <td className="p-3">{inv.partyName}</td>
                 <td className="p-3">{inv.invoiceDate}</td>
                 <td className="p-3">{inv.grandTotal.toLocaleString('ar-EG')} ج.م</td>
+                <td className="p-3">
+                  <Button
+                    variant="secondary"
+                    onClick={() => printInvoiceDocument(toPrintableInvoice(inv))}
+                  >
+                    طباعة
+                  </Button>
+                </td>
               </tr>
             ))}
             {filtered.length === 0 && (
               <tr>
-                <td colSpan={5} className="p-4 text-center text-slate-400">لا توجد فواتير مطابقة</td>
+                <td colSpan={6} className="p-4 text-center text-slate-400">لا توجد فواتير مطابقة</td>
               </tr>
             )}
           </tbody>
@@ -364,6 +465,7 @@ export function SalesInvoicesPage() {
                   setLineProductId(pid);
                   const found = whStock.find((s) => s.productId === pid);
                   setLinePrice(found ? String(found.averageCost) : '');
+                  resetUnit();
                   setModalErr('');
                 }}
               >
@@ -384,17 +486,49 @@ export function SalesInvoicesPage() {
               )}
 
               <div className="grid grid-cols-2 gap-2">
+                <select
+                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+                  value={lineUnitLabel}
+                  onChange={(e) => handleUnitLabelChange(e.target.value as UnitLabel)}
+                >
+                  {(Object.keys(UNIT_LABELS) as UnitLabel[]).map((k) => (
+                    <option key={k} value={k}>
+                      {k === 'unit' && chosenStock ? chosenStock.unit : UNIT_LABELS[k]}
+                    </option>
+                  ))}
+                </select>
+
+                {lineUnitLabel !== 'unit' ? (
+                  <Input
+                    placeholder={`كام ${chosenStock?.unit ?? 'وحدة مخزن'} في ال${UNIT_LABELS[lineUnitLabel]}؟`}
+                    value={unitFactor}
+                    onChange={(e) => setUnitFactor(e.target.value)}
+                  />
+                ) : (
+                  <div className="flex items-center rounded-lg border border-dashed border-slate-200 px-3 text-xs text-slate-400">
+                    البيع بنفس وحدة المخزن
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
                 <Input
-                  placeholder="الكمية"
+                  placeholder="العدد أو الوزن (مثال: 20)"
                   value={lineQty}
                   onChange={(e) => setLineQty(e.target.value)}
                 />
                 <Input
-                  placeholder="سعر البيع للوحدة"
+                  placeholder={`سعر ال${lineUnitLabel === 'unit' ? 'وحدة' : UNIT_LABELS[lineUnitLabel]} المختارة (كرتونة / شيكارة / طن)`}
                   value={linePrice}
                   onChange={(e) => setLinePrice(e.target.value)}
                 />
               </div>
+
+              {chosenStock && numericLineQty > 0 && numericFactor > 0 && numericFactor !== 1 && (
+                <p className="text-xs text-slate-600">
+                  يعادل <strong>{lineBaseQty.toLocaleString('ar-EG')} {chosenStock.unit}</strong> من المخزن
+                </p>
+              )}
 
               {exceedsStock && chosenStock && (
                 <p className="rounded bg-red-100 p-2 text-xs font-semibold text-red-700">
@@ -421,6 +555,7 @@ export function SalesInvoicesPage() {
                     <tr>
                       <th className="p-2">الصنف</th>
                       <th className="p-2">الكمية</th>
+                      <th className="p-2">سعر الوحدة</th>
                       <th className="p-2">التكلفة</th>
                       <th className="p-2">البيع</th>
                       <th className="p-2"></th>
@@ -428,13 +563,22 @@ export function SalesInvoicesPage() {
                   </thead>
                   <tbody>
                     {lines.map((l) => (
-                      <tr key={l.productId} className="border-t border-slate-100">
+                      <tr key={lineKey(l)} className="border-t border-slate-100">
                         <td className="p-2">{l.productName}</td>
-                        <td className="p-2">{l.qty} {l.unit}</td>
-                        <td className="p-2">{(l.qty * l.unitCost).toLocaleString('ar-EG')}</td>
+                        <td className="p-2">
+                          {l.qty.toLocaleString('ar-EG')}{' '}
+                          {l.unitLabel === 'unit' ? l.unit : UNIT_LABELS[l.unitLabel]}
+                          {l.factor !== 1 && (
+                            <span className="block text-[10px] text-slate-400">
+                              = {(l.qty * l.factor).toLocaleString('ar-EG')} {l.unit}
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-2">{l.unitPrice.toLocaleString('ar-EG')}</td>
+                        <td className="p-2">{(l.qty * l.factor * l.unitCost).toLocaleString('ar-EG')}</td>
                         <td className="p-2 font-semibold">{(l.qty * l.unitPrice).toLocaleString('ar-EG')}</td>
                         <td className="p-2">
-                          <button type="button" onClick={() => removeLine(l.productId)} className="text-red-600">
+                          <button type="button" onClick={() => removeLine(lineKey(l))} className="text-red-600">
                             حذف
                           </button>
                         </td>
@@ -450,16 +594,36 @@ export function SalesInvoicesPage() {
             )}
 
             <Input
-              placeholder="المدفوع نقداً (اختياري)"
+              placeholder="دفعة العميل المستلمة (مطلوبة أو 0)"
               value={paidAmount}
               onChange={(e) => setPaidAmount(e.target.value)}
             />
-            <Button onClick={submitCreate} disabled={lines.length === 0}>
+            <div className="flex flex-wrap justify-between rounded bg-slate-50 p-2 text-xs font-bold text-navy-800">
+              <span>الدفعة: {paidNumeric.toLocaleString('ar-EG')} ج.م</span>
+              <span>المتبقي على العميل: {remainingDraft.toLocaleString('ar-EG')} ج.م</span>
+            </div>
+            {overpaid && (
+              <p className="rounded bg-red-100 p-2 text-xs font-semibold text-red-700">
+                الدفعة أكبر من إجمالي الفاتورة
+              </p>
+            )}
+
+            <Input
+              placeholder="البيان / ملاحظات الفاتورة (اختياري)"
+              value={invoiceNotes}
+              onChange={(e) => setInvoiceNotes(e.target.value)}
+            />
+            <Button onClick={submitCreate} disabled={lines.length === 0 || overpaid}>
               اعتماد الفاتورة ({lines.length} أصناف)
             </Button>
           </div>
         </Modal>
       )}
+
+      <PrintableInvoiceModal
+        invoice={printingInvoice}
+        onClose={() => setPrintingInvoice(null)}
+      />
     </div>
   );
 }
