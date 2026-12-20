@@ -95,19 +95,14 @@ export function ProductsPage() {
           packsPerBaseUnit: form.packUnitId ? count : undefined,
         });
       } else {
-        const created = await inventoryService.createProduct({
+        await inventoryService.createProduct({
           code: form.code,
           name: form.name,
           baseUnitId: form.baseUnitId,
+          defaultPrice: Number(form.defaultPrice) || 0,
           packUnitId: form.packUnitId || undefined,
           packsPerBaseUnit: form.packUnitId ? count : undefined,
         });
-        if (supabase && Number(form.defaultPrice) > 0) {
-          await supabase
-            .from('products')
-            .update({ default_unit_price: Number(form.defaultPrice) })
-            .eq('id', created.id);
-        }
       }
       setModalOpen(false);
       await refresh();
@@ -175,17 +170,25 @@ export function ProductsPage() {
                   {p.defaultPrice ? `${p.defaultPrice.toLocaleString('ar-EG')} ج.م` : '—'}
                 </td>
                 <td className="p-3">
-                  {p.packUnitName ? `${p.packsPerBaseUnit} ${p.packUnitName} = 1 ${p.unitName}` : '—'}
+                  {p.packUnitName
+                    ? `${p.packsPerBaseUnit} ${p.packUnitName} = 1 ${p.unitName}`
+                    : '—'}
                 </td>
                 <td className="p-3 space-x-2 space-x-reverse">
-                  <Button variant="secondary" onClick={() => openEdit(p)}>تعديل</Button>
-                  <Button variant="danger" onClick={() => deleteProduct(p)}>حذف</Button>
+                  <Button variant="secondary" onClick={() => openEdit(p)}>
+                    تعديل
+                  </Button>
+                  <Button variant="danger" onClick={() => deleteProduct(p)}>
+                    حذف
+                  </Button>
                 </td>
               </tr>
             ))}
             {filtered.length === 0 && (
               <tr>
-                <td colSpan={6} className="p-4 text-center text-slate-400">لا توجد خامات مسجلة</td>
+                <td colSpan={6} className="p-4 text-center text-slate-400">
+                  لا توجد خامات مسجلة
+                </td>
               </tr>
             )}
           </tbody>
@@ -193,33 +196,58 @@ export function ProductsPage() {
       </Card>
 
       {modalOpen && (
-        <Modal title={editingId ? 'تعديل بيانات الخامة' : 'تعريف خامة جديدة'} onClose={() => setModalOpen(false)}>
+        <Modal
+          title={editingId ? 'تعديل بيانات الخامة' : 'تعريف خامة جديدة'}
+          onClose={() => setModalOpen(false)}
+        >
           <div className="space-y-3 text-sm">
-            <Input placeholder="كود الخامة" value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} />
-            <Input placeholder="اسم الخامة (مثال: كاكاو ماليزي)" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-            <Input placeholder="السعر الافتراضي للوحدة (اختياري)" value={form.defaultPrice} onChange={(e) => setForm({ ...form, defaultPrice: e.target.value })} />
+            <Input
+              placeholder="كود الخامة"
+              value={form.code}
+              onChange={(e) => setForm({ ...form, code: e.target.value })}
+            />
+            <Input
+              placeholder="اسم الخامة (مثال: كاكاو ماليزي)"
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+            />
+            <Input
+              placeholder="السعر الافتراضي للوحدة (اختياري)"
+              value={form.defaultPrice}
+              onChange={(e) => setForm({ ...form, defaultPrice: e.target.value })}
+            />
 
-            <label className="block text-xs text-slate-500">الوحدة الأساسية (كيلو / طن / شيكارة / كرتونة)</label>
+            <label className="block text-xs text-slate-500">
+              الوحدة الأساسية (كيلو / طن / شيكارة / كرتونة / برميل / زجاجة)
+            </label>
             <select
               className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
               value={form.baseUnitId}
               onChange={(e) => setForm({ ...form, baseUnitId: e.target.value })}
             >
               {units.map((u) => (
-                <option key={u.id} value={u.id}>{u.nameAr}</option>
+                <option key={u.id} value={u.id}>
+                  {u.nameAr}
+                </option>
               ))}
             </select>
 
-            <label className="block text-xs text-slate-500">وحدة تعبئة فرعية (اختياري: شيكارة / كرتونة / كيلو)</label>
+            <label className="block text-xs text-slate-500">
+              وحدة تعبئة فرعية (اختياري: شيكارة / كرتونة / كيلو / برميل / زجاجة)
+            </label>
             <select
               className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
               value={form.packUnitId}
               onChange={(e) => setForm({ ...form, packUnitId: e.target.value })}
             >
               <option value="">بدون وحدة تعبئة</option>
-              {units.filter((u) => u.id !== form.baseUnitId).map((u) => (
-                <option key={u.id} value={u.id}>{u.nameAr}</option>
-              ))}
+              {units
+                .filter((u) => u.id !== form.baseUnitId)
+                .map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.nameAr}
+                  </option>
+                ))}
             </select>
 
             {form.packUnitId && (
