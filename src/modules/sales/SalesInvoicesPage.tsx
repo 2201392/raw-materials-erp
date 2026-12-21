@@ -19,10 +19,12 @@ type CustomerWithContact = Customer & {
   phone?: string;
 };
 
+type InvoiceUnit = 'كرتونة' | 'شيكارة' | 'كيلو' | 'طن';
+
 interface DraftLine {
   productId: string;
   productName: string;
-  unit: string;
+  unit: InvoiceUnit | string;
   qty: number;
   unitCost: number;
   unitPrice: number;
@@ -49,6 +51,7 @@ export function SalesInvoicesPage() {
   const [warehouseId, setWarehouseId] = useState('');
   const [whStock, setWhStock] = useState<WarehouseStockRow[]>([]);
   const [lineProductId, setLineProductId] = useState('');
+  const [lineUnit, setLineUnit] = useState<InvoiceUnit>('كرتونة');
   const [lineQty, setLineQty] = useState('');
   const [linePrice, setLinePrice] = useState('');
   const [lines, setLines] = useState<DraftLine[]>([]);
@@ -71,11 +74,20 @@ export function SalesInvoicesPage() {
       isDirect: inv.isDirect,
       grandTotal: inv.grandTotal,
       paidTotal: inv.paidTotal,
-      items: inv.items.map((it) => ({
-        productName: it.productName,
-        quantity: it.quantity,
-        unitPrice: it.unitPrice,
-      })),
+      items: inv.items.map((it) => {
+        const raw = it as unknown as Record<string, unknown>;
+        const draftMatch = lines.find((l) => l.productName === it.productName);
+        return {
+          productName: it.productName,
+          warehouseName: it.warehouseName,
+          unitName:
+            (typeof raw.unitName === 'string' && raw.unitName) ||
+            (typeof raw.unit === 'string' && raw.unit) ||
+            draftMatch?.unit,
+          quantity: it.quantity,
+          unitPrice: it.unitPrice,
+        };
+      }),
     };
   }
 
@@ -130,6 +142,7 @@ export function SalesInvoicesPage() {
     const firstCust = customers.find((c) => c.status === 'active')?.id ?? '';
     const firstWh = warehouses.find((w) => w.isActive)?.id ?? '';
     setCustomerId(firstCust);
+    setLineUnit('كرتونة');
     setPaidAmount('0');
     setInvoiceNotes('');
     setCreating(true);
@@ -169,7 +182,9 @@ export function SalesInvoicesPage() {
     }
 
     setLines((prev) => {
-      const idx = prev.findIndex((l) => l.productId === chosenStock.productId);
+      const idx = prev.findIndex(
+        (l) => l.productId === chosenStock.productId && l.unit === lineUnit
+      );
       if (idx >= 0) {
         const copy = [...prev];
         copy[idx] = {
@@ -184,7 +199,7 @@ export function SalesInvoicesPage() {
         {
           productId: chosenStock.productId,
           productName: chosenStock.productName,
-          unit: chosenStock.unit,
+          unit: lineUnit,
           qty: numericLineQty,
           unitCost: chosenStock.averageCost,
           unitPrice: numericLinePrice,
@@ -194,8 +209,8 @@ export function SalesInvoicesPage() {
     setLineQty('');
   }
 
-  function removeLine(productId: string) {
-    setLines((prev) => prev.filter((l) => l.productId !== productId));
+  function removeLine(productId: string, unit: string) {
+    setLines((prev) => prev.filter((l) => !(l.productId === productId && l.unit === unit)));
   }
 
   async function submitCreate() {
@@ -498,14 +513,24 @@ export function SalesInvoicesPage() {
                 </p>
               )}
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-3 gap-2">
+                <select
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-2 text-sm"
+                  value={lineUnit}
+                  onChange={(e) => setLineUnit(e.target.value as InvoiceUnit)}
+                >
+                  <option value="كرتونة">كرتونة</option>
+                  <option value="شيكارة">شيكارة</option>
+                  <option value="كيلو">كيلو</option>
+                  <option value="طن">طن</option>
+                </select>
                 <Input
-                  placeholder="العدد أو الوزن (مثال: 20)"
+                  placeholder={`العدد / الكمية (${lineUnit})`}
                   value={lineQty}
                   onChange={(e) => setLineQty(e.target.value)}
                 />
                 <Input
-                  placeholder="سعر الوحدة المختارة"
+                  placeholder={`سعر ال${lineUnit}`}
                   value={linePrice}
                   onChange={(e) => setLinePrice(e.target.value)}
                 />
@@ -543,7 +568,7 @@ export function SalesInvoicesPage() {
                   <thead className="bg-slate-50 text-slate-500">
                     <tr>
                       <th className="p-2">الصنف</th>
-                      <th className="p-2">العدد / الوزن</th>
+                      <th className="p-2">الكمية</th>
                       <th className="p-2">التكلفة</th>
                       <th className="p-2">البيع</th>
                       <th className="p-2"></th>
@@ -551,7 +576,7 @@ export function SalesInvoicesPage() {
                   </thead>
                   <tbody>
                     {lines.map((l) => (
-                      <tr key={l.productId} className="border-t border-slate-100">
+                      <tr key={`${l.productId}-${l.unit}`} className="border-t border-slate-100">
                         <td className="p-2">{l.productName}</td>
                         <td className="p-2">
                           {l.qty} {l.unit}
@@ -565,7 +590,7 @@ export function SalesInvoicesPage() {
                         <td className="p-2">
                           <button
                             type="button"
-                            onClick={() => removeLine(l.productId)}
+                            onClick={() => removeLine(l.productId, l.unit)}
                             className="text-red-600"
                           >
                             حذف
