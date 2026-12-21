@@ -104,6 +104,13 @@ export interface UnifiedInvoiceRow {
   }[];
 }
 
+export interface SalesInvoiceMultiItemInput {
+  product_id: string;
+  qty: number;
+  unit_price: number;
+  conversion_factor_to_base?: number; // اختياري: لتحويل الكرتونة/الشيكارة/الكيلو إلى طن
+}
+
 function db() {
   if (!isRealMode || !supabase) throw new Error('Supabase غير مفعّل');
   return supabase;
@@ -529,13 +536,28 @@ export const inventoryService = {
   async createSalesInvoiceMulti(input: {
     customerId: string;
     warehouseId: string;
-    items: { product_id: string; qty: number; unit_price: number }[];
+    items: SalesInvoiceMultiItemInput[];
     paidAmount?: number;
   }): Promise<void> {
+    const rpcItems = input.items.map((item) => {
+      const factor =
+        item.conversion_factor_to_base && item.conversion_factor_to_base > 0
+          ? item.conversion_factor_to_base
+          : 1;
+      const baseQty = item.qty * factor;
+      // الحفاظ على إجمالي السطر ثابتاً عند التحويل للوحدة الأساسية
+      const adjustedUnitPrice = baseQty > 0 ? (item.qty * item.unit_price) / baseQty : item.unit_price;
+      return {
+        product_id: item.product_id,
+        qty: baseQty,
+        unit_price: adjustedUnitPrice,
+      };
+    });
+
     const { error } = await db().rpc('post_sales_invoice_multi', {
       p_customer_id: input.customerId,
       p_warehouse_id: input.warehouseId,
-      p_items: input.items,
+      p_items: rpcItems,
       p_paid_amount: input.paidAmount ?? 0,
     });
     if (error) throw error;

@@ -3,6 +3,7 @@ import { customersService } from '../../services/customers.service';
 import { warehousesService } from '../../services/warehouses.service';
 import {
   inventoryService,
+  type ProductOption,
   type UnifiedInvoiceRow,
   type WarehouseStockRow,
 } from '../../services/inventory.service';
@@ -24,9 +25,16 @@ type InvoiceUnit = 'كرتونة' | 'شيكارة' | 'كيلو' | 'طن';
 interface DraftLine {
   productId: string;
   productName: string;
-  unit: InvoiceUnit | string;
+  unit: InvoiceUnit;
+  conversionFactorToBase: number;
   qty: number;
   unitCost: number;
+  unitPrice: number;
+}
+
+interface StoredInvoiceItemUnit {
+  unitName: string;
+  quantity: number;
   unitPrice: number;
 }
 
@@ -35,10 +43,47 @@ function getErrMsg(err: unknown, fallback: string) {
   return e?.message || e?.details || fallback;
 }
 
+function resolveUnitFactor(unit: InvoiceUnit, product?: ProductOption): number {
+  if (unit === 'طن') return 1;
+  if (unit === 'كيلو') return 0.001;
+  if (
+    product?.packsPerBaseUnit &&
+    product.packsPerBaseUnit > 0 &&
+    (!product.packUnitName || product.packUnitName === unit)
+  ) {
+    return 1 / product.packsPerBaseUnit;
+  }
+  return 1;
+}
+
+function loadInvoiceUnitsMap(): Record<string, StoredInvoiceItemUnit[]> {
+  try {
+    const raw = window.localStorage.getItem('erp_invoice_units_v1');
+    return raw ? (JSON.parse(raw) as Record<string, StoredInvoiceItemUnit[]>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveInvoiceUnitsMap(invoiceNumber: string, items: DraftLine[]) {
+  try {
+    const current = loadInvoiceUnitsMap();
+    current[invoiceNumber] = items.map((l) => ({
+      unitName: l.unit,
+      quantity: l.qty,
+      unitPrice: l.unitPrice,
+    }));
+    window.localStorage.setItem('erp_invoice_units_v1', JSON.stringify(current));
+  } catch {
+    // تجاهل أخطاء التخزين المحلي
+  }
+}
+
 export function SalesInvoicesPage() {
   const [invoices, setInvoices] = useState<UnifiedInvoiceRow[]>([]);
   const [customers, setCustomers] = useState<CustomerWithContact[]>([]);
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const [products, setProducts] = useState<ProductOption[]>([]);
   const [filterType, setFilterType] = useState<'all' | 'sale' | 'purchase'>('all');
   const [search, setSearch] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -61,6 +106,8 @@ export function SalesInvoicesPage() {
 
   function toPrintableInvoice(inv: UnifiedInvoiceRow, notes?: string): PrintableInvoiceData {
     const matchedCustomer = customers.find((c) => c.name === inv.partyName);
+    const storedMap = loadInvoiceUnitsMap();
+    const storedItems = storedMap[inv.invoiceNumber] ?? [];
 
     return {
       invoiceNumber: inv.invoiceNumber,
@@ -69,22 +116,27 @@ export function SalesInvoicesPage() {
       partyName: inv.partyName,
       partyAddress: matchedCustomer?.address,
       partyPhone: matchedCustomer?.phone,
-      // logoUrl اتشال: الصورة الافتراضية (/logo.jpg) بتتاخد من PrintableInvoiceModal
       notes,
       isDirect: inv.isDirect,
       grandTotal: inv.grandTotal,
       paidTotal: inv.paidTotal,
-      items: inv.items.map((it) => {
+      items: inv.items.map((it, idx) => {
         const raw = it as unknown as Record<string, unknown>;
         const draftMatch = lines.find((l) => l.productName === it.productName);
+        const storedMatch =
+          storedItems.find(
+            (s) => s.quantity === it.quantity && s.unitPrice === it.unitPrice
+          ) ?? storedItems[idx];
+
         return {
           productName: it.productName,
           warehouseName: it.warehouseName,
           unitName:
             (typeof raw.unitName === 'string' && raw.unitName) ||
             (typeof raw.unit === 'string' && raw.unit) ||
-            draftMatch?.unit,
-          quantity: it.quantity,
+            draftMatch?.unit ||
+            storedMatch?.unitName,
+          quantity: storedMatch?.quantity ?? it.quantity,
           unitPrice: it.unitPrice,
         };
       }),
@@ -94,13 +146,15 @@ export function SalesInvoicesPage() {
   async function refresh() {
     try {
       setErrorMsg('');
-      const [invList, custList, whList] = await Promise.all([
+      const [invList, custList, whList, prodList] = await Promise.all([
         inventoryService.listAllInvoices(),
         customersService.list(),
         warehousesService.list(),
+        inventoryService.listProducts().catch(() => []),
       ]);
       setInvoices(invList);
       setCustomers(custList as CustomerWithContact[]);
+      setProducts(prodList);
       setWarehouses(
         whList.map((w) => {
           const raw = w as unknown as Record<string, unknown>;
@@ -150,14 +204,17 @@ export function SalesInvoicesPage() {
   }
 
   const chosenStock = whStock.find((s) => s.productId === lineProductId);
-  const alreadyAddedQty = lines
+  const chosenProduct = products.find((p) => p.id === lineProductId);
+  const activeFactor = resolveUnitFactor(lineUnit, chosenProduct);
+  const alreadyAddedBaseQty = lines
     .filter((l) => l.productId === lineProductId)
-    .reduce((sum, l) => sum + l.qty, 0);
-  const remainingAvailable = Math.max((chosenStock?.quantity ?? 0) - alreadyAddedQty, 0);
+    .reduce((sum, l) => sum + l.qty * l.conversionFactorToBase, 0);
+  const remainingBaseAvailable = Math.max((chosenStock?.quantity ?? 0) - alreadyAddedBaseQty, 0);
   const numericLineQty = Number(lineQty) || 0;
   const numericLinePrice = Number(linePrice) || 0;
-  const exceedsStock = Boolean(chosenStock) && numericLineQty > remainingAvailable;
-  const lineTotalCost = numericLineQty * (chosenStock?.averageCost ?? 0);
+  const requestedBaseQty = numericLineQty * activeFactor;
+  const exceedsStock = Boolean(chosenStock) && requestedBaseQty > remainingBaseAvailable;
+  const lineTotalCost = requestedBaseQty * (chosenStock?.averageCost ?? 0);
   const lineTotalSell = numericLineQty * numericLinePrice;
 
   function addLine() {
@@ -167,12 +224,12 @@ export function SalesInvoicesPage() {
       return;
     }
     if (!Number.isFinite(numericLineQty) || numericLineQty <= 0) {
-      setModalErr('اكتبي عدداً أو وزناً أكبر من صفر');
+      setModalErr('اكتبي عدداً أو كمية أكبر من صفر');
       return;
     }
-    if (numericLineQty > remainingAvailable) {
+    if (requestedBaseQty > remainingBaseAvailable) {
       setModalErr(
-        `الكمية غير متوفرة في المخزن (المتاح: ${remainingAvailable} ${chosenStock.unit})`
+        `الكمية غير متوفرة في المخزن (المتاح: ${remainingBaseAvailable} ${chosenStock.unit})`
       );
       return;
     }
@@ -200,6 +257,7 @@ export function SalesInvoicesPage() {
           productId: chosenStock.productId,
           productName: chosenStock.productName,
           unit: lineUnit,
+          conversionFactorToBase: activeFactor,
           qty: numericLineQty,
           unitCost: chosenStock.averageCost,
           unitPrice: numericLinePrice,
@@ -209,7 +267,7 @@ export function SalesInvoicesPage() {
     setLineQty('');
   }
 
-  function removeLine(productId: string, unit: string) {
+  function removeLine(productId: string, unit: InvoiceUnit) {
     setLines((prev) => prev.filter((l) => !(l.productId === productId && l.unit === unit)));
   }
 
@@ -229,18 +287,33 @@ export function SalesInvoicesPage() {
       return;
     }
     try {
-      await inventoryService.createSalesInvoiceMulti({
+      const payload = {
         customerId,
         warehouseId,
         items: lines.map((l) => ({
           product_id: l.productId,
           qty: l.qty,
           unit_price: l.unitPrice,
+          conversion_factor_to_base: l.conversionFactorToBase,
         })),
         paidAmount: parsedPaid,
-      });
-      setCreating(false);
+      };
+
+      const latestBeforeCreate = await inventoryService.listAllInvoices().catch(() => invoices);
+      const knownIds = new Set(latestBeforeCreate.map((i) => `${i.direction}-${i.id}`));
+
+      await inventoryService.createSalesInvoiceMulti(payload);
       await refresh();
+
+      const updatedInvoices = await inventoryService.listAllInvoices().catch(() => []);
+      const newlyCreated = updatedInvoices.find(
+        (i) => i.direction === 'sale' && !knownIds.has(`${i.direction}-${i.id}`)
+      );
+      if (newlyCreated?.invoiceNumber) {
+        saveInvoiceUnitsMap(newlyCreated.invoiceNumber, lines);
+      }
+
+      setCreating(false);
     } catch (err) {
       setModalErr(getErrMsg(err, 'تعذر اعتماد الفاتورة'));
     }
@@ -299,7 +372,7 @@ export function SalesInvoicesPage() {
               <tr>
                 <th className="p-3">الصنف</th>
                 <th className="p-3">المخزن</th>
-                <th className="p-3">العدد / الوزن</th>
+                <th className="p-3">العدد / الكمية</th>
                 <th className="p-3">سعر الوحدة</th>
                 <th className="p-3">الإجمالي</th>
               </tr>
@@ -338,7 +411,10 @@ export function SalesInvoicesPage() {
     );
   });
 
-  const draftCostTotal = lines.reduce((s, l) => s + l.qty * l.unitCost, 0);
+  const draftCostTotal = lines.reduce(
+    (s, l) => s + l.qty * l.conversionFactorToBase * l.unitCost,
+    0
+  );
   const draftSellTotal = lines.reduce((s, l) => s + l.qty * l.unitPrice, 0);
 
   return (
@@ -506,16 +582,17 @@ export function SalesInvoicesPage() {
                 <p className="text-xs text-slate-600">
                   المتاح في المخزن:{' '}
                   <strong>
-                    {remainingAvailable} {chosenStock.unit}
+                    {remainingBaseAvailable} {chosenStock.unit}
                   </strong>{' '}
                   · تكلفة الوحدة بالمخزن:{' '}
                   <strong>{chosenStock.averageCost.toLocaleString('ar-EG')} ج.م</strong>
                 </p>
               )}
 
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <select
-                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-2 text-sm"
+                  aria-label="وحدة البيع"
+                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
                   value={lineUnit}
                   onChange={(e) => setLineUnit(e.target.value as InvoiceUnit)}
                 >
@@ -538,7 +615,7 @@ export function SalesInvoicesPage() {
 
               {exceedsStock && chosenStock && (
                 <p className="rounded bg-red-100 p-2 text-xs font-semibold text-red-700">
-                  الكمية غير متوفرة في المخزن (المتاح حالياً: {remainingAvailable} {chosenStock.unit})
+                  الكمية غير متوفرة في المخزن (المتاح حالياً: {remainingBaseAvailable} {chosenStock.unit})
                 </p>
               )}
 
@@ -582,7 +659,7 @@ export function SalesInvoicesPage() {
                           {l.qty} {l.unit}
                         </td>
                         <td className="p-2">
-                          {(l.qty * l.unitCost).toLocaleString('ar-EG')}
+                          {(l.qty * l.conversionFactorToBase * l.unitCost).toLocaleString('ar-EG')}
                         </td>
                         <td className="p-2 font-semibold">
                           {(l.qty * l.unitPrice).toLocaleString('ar-EG')}
