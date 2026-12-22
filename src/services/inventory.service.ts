@@ -25,6 +25,8 @@ export interface WarehouseStockRow {
   productName: string;
   unit: string;
   quantity: number;
+  packQuantity?: number;
+  packUnitName?: string;
   averageCost: number;
   totalValue: number;
 }
@@ -55,6 +57,8 @@ export interface GlobalStockRow {
   productName: string;
   unit: string;
   quantity: number;
+  packQuantity?: number;
+  packUnitName?: string;
   averageCost: number;
   totalValue: number;
 }
@@ -109,6 +113,16 @@ export interface SalesInvoiceMultiItemInput {
   qty: number;
   unit_price: number;
   conversion_factor_to_base?: number;
+}
+
+export interface ReturnInvoiceInput {
+  invoiceId: string;
+  direction: 'sale' | 'purchase';
+  warehouseId: string;
+  productId: string;
+  qtyBase: number;
+  unitPrice: number;
+  reason?: string;
 }
 
 function db() {
@@ -241,12 +255,17 @@ export const inventoryService = {
   },
 
   async warehouseStock(warehouseId: string): Promise<WarehouseStockRow[]> {
-    const { data, error } = await db()
-      .from('stock_balances')
-      .select('product_id, quantity_base_unit, average_cost, products(product_code, name, units(name_ar))')
-      .eq('warehouse_id', warehouseId)
-      .gt('quantity_base_unit', 0);
+    const [{ data, error }, products] = await Promise.all([
+      db()
+        .from('stock_balances')
+        .select('product_id, quantity_base_unit, average_cost, products(product_code, name, units(name_ar))')
+        .eq('warehouse_id', warehouseId)
+        .gt('quantity_base_unit', 0),
+      this.listProducts().catch(() => [] as ProductOption[]),
+    ]);
     if (error) throw error;
+
+    const prodMap = new Map(products.map((p) => [p.id, p]));
 
     return (data ?? []).map((row) => {
       const prod = (Array.isArray(row.products) ? row.products[0] : row.products) as {
@@ -257,12 +276,20 @@ export const inventoryService = {
       const unitObj = Array.isArray(prod?.units) ? prod?.units[0] : prod?.units;
       const qty = Number(row.quantity_base_unit) || 0;
       const avg = Number(row.average_cost) || 0;
+      const meta = prodMap.get(String(row.product_id));
+      const packQty =
+        meta?.packsPerBaseUnit && meta.packsPerBaseUnit > 0
+          ? Math.round(qty * meta.packsPerBaseUnit * 1000) / 1000
+          : undefined;
+
       return {
         productId: String(row.product_id),
         productCode: String(prod?.product_code ?? ''),
         productName: String(prod?.name ?? ''),
         unit: String(unitObj?.name_ar ?? 'طن'),
         quantity: qty,
+        packQuantity: packQty,
+        packUnitName: meta?.packUnitName,
         averageCost: avg,
         totalValue: qty * avg,
       };
@@ -421,13 +448,18 @@ export const inventoryService = {
   },
 
   async allStockBalances(): Promise<GlobalStockRow[]> {
-    const { data, error } = await db()
-      .from('stock_balances')
-      .select(
-        'warehouse_id, product_id, quantity_base_unit, average_cost, warehouses(name), products(product_code, name, units(name_ar))'
-      )
-      .gt('quantity_base_unit', 0);
+    const [{ data, error }, products] = await Promise.all([
+      db()
+        .from('stock_balances')
+        .select(
+          'warehouse_id, product_id, quantity_base_unit, average_cost, warehouses(name), products(product_code, name, units(name_ar))'
+        )
+        .gt('quantity_base_unit', 0),
+      this.listProducts().catch(() => [] as ProductOption[]),
+    ]);
     if (error) throw error;
+
+    const prodMap = new Map(products.map((p) => [p.id, p]));
 
     return (data ?? []).map((row) => {
       const wh = Array.isArray(row.warehouses) ? row.warehouses[0] : row.warehouses;
@@ -439,6 +471,12 @@ export const inventoryService = {
       const unitObj = Array.isArray(prod?.units) ? prod?.units[0] : prod?.units;
       const qty = Number(row.quantity_base_unit) || 0;
       const avg = Number(row.average_cost) || 0;
+      const meta = prodMap.get(String(row.product_id));
+      const packQty =
+        meta?.packsPerBaseUnit && meta.packsPerBaseUnit > 0
+          ? Math.round(qty * meta.packsPerBaseUnit * 1000) / 1000
+          : undefined;
+
       return {
         warehouseId: String(row.warehouse_id),
         warehouseName: String((wh as { name?: string } | null)?.name ?? ''),
@@ -447,6 +485,8 @@ export const inventoryService = {
         productName: String(prod?.name ?? ''),
         unit: String(unitObj?.name_ar ?? 'طن'),
         quantity: qty,
+        packQuantity: packQty,
+        packUnitName: meta?.packUnitName,
         averageCost: avg,
         totalValue: qty * avg,
       };
@@ -566,6 +606,20 @@ export const inventoryService = {
     const { error } = await db().rpc('delete_and_reverse_invoice', {
       p_direction: input.direction,
       p_invoice_id: input.id,
+    });
+    if (error) throw error;
+  },
+
+  async postInvoiceReturn(input: ReturnInvoiceInput): Promise<void> {
+    const rpcName =
+      input.direction === 'sale' ? 'post_sales_return' : 'post_purchase_return';
+    const { error } = await db().rpc(rpcName, {
+      p_invoice_id: input.invoiceId,
+      p_warehouse_id: input.warehouseId,
+      p_product_id: input.productId,
+      p_qty_base: input.qtyBase,
+      p_unit_price: input.unitPrice,
+      p_reason: input.reason ?? null,
     });
     if (error) throw error;
   },

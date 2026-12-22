@@ -267,6 +267,10 @@ export function WarehousesPage() {
 
   if (selected) {
     const totalQty = stock.reduce((s, r) => s + r.quantity, 0);
+    const totalPacks = stock.reduce((s, r) => s + (r.packQuantity ?? 0), 0);
+    const packLabels = Array.from(
+      new Set(stock.map((r) => r.packUnitName).filter((x): x is string => Boolean(x)))
+    );
     const totalValue = stock.reduce((s, r) => s + r.totalValue, 0);
     const otherWarehouses = warehouses.filter((w) => w.id !== selected.id && w.isActive);
 
@@ -288,18 +292,30 @@ export function WarehousesPage() {
 
         {errorMsg && <p className="rounded bg-red-50 p-3 text-sm text-red-700">{errorMsg}</p>}
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <Card className="p-4">
             <p className="text-xs text-slate-500">عدد الأنواع</p>
             <p className="mt-1 text-lg font-bold text-navy-800">{stock.length}</p>
           </Card>
           <Card className="p-4">
-            <p className="text-xs text-slate-500">إجمالي الكميات</p>
-            <p className="mt-1 text-lg font-bold text-navy-800">{totalQty.toLocaleString('ar-EG')}</p>
+            <p className="text-xs text-slate-500">إجمالي الكميات (بالوزن)</p>
+            <p className="mt-1 text-lg font-bold text-navy-800">
+              {totalQty.toLocaleString('ar-EG')} طن
+            </p>
+          </Card>
+          <Card className="p-4">
+            <p className="text-xs text-slate-500">إجمالي الكميات (بالعدد)</p>
+            <p className="mt-1 text-lg font-bold text-navy-800">
+              {totalPacks > 0
+                ? `${totalPacks.toLocaleString('ar-EG')} ${packLabels.length === 1 ? packLabels[0] : 'وحدة'}`
+                : '—'}
+            </p>
           </Card>
           <Card className="p-4">
             <p className="text-xs text-slate-500">قيمة المخزن</p>
-            <p className="mt-1 text-lg font-bold text-navy-800">{totalValue.toLocaleString('ar-EG')} ج.م</p>
+            <p className="mt-1 text-lg font-bold text-navy-800">
+              {totalValue.toLocaleString('ar-EG')} ج.م
+            </p>
           </Card>
         </div>
 
@@ -308,7 +324,7 @@ export function WarehousesPage() {
             <thead className="bg-slate-50 text-slate-500">
               <tr>
                 <th className="p-3">الصنف</th>
-                <th className="p-3">الكمية</th>
+                <th className="p-3">الكمية (الوزن / العدد)</th>
                 <th className="p-3">سعر الوحدة</th>
                 <th className="p-3">القيمة</th>
                 <th className="p-3">إجراءات</th>
@@ -318,7 +334,14 @@ export function WarehousesPage() {
               {stock.map((s) => (
                 <tr key={s.productId} className="border-t border-slate-100">
                   <td className="p-3 font-medium text-navy-800">{s.productName}</td>
-                  <td className="p-3">{s.quantity.toLocaleString('ar-EG')} {s.unit}</td>
+                  <td className="p-3">
+                    {s.quantity.toLocaleString('ar-EG')} {s.unit}
+                    {s.packQuantity ? (
+                      <span className="mr-2 text-xs font-semibold text-slate-600">
+                        ({s.packQuantity.toLocaleString('ar-EG')} {s.packUnitName ?? 'وحدة'})
+                      </span>
+                    ) : null}
+                  </td>
                   <td className="p-3">{s.averageCost.toLocaleString('ar-EG')} ج.م</td>
                   <td className="p-3">{s.totalValue.toLocaleString('ar-EG')} ج.م</td>
                   <td className="p-3 space-x-2 space-x-reverse">

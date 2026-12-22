@@ -93,6 +93,13 @@ export function SalesInvoicesPage() {
   const [printingInvoice, setPrintingInvoice] = useState<PrintableInvoiceData | null>(null);
   const [creating, setCreating] = useState(false);
 
+  const [returningInv, setReturningInv] = useState<UnifiedInvoiceRow | null>(null);
+  const [returnItemIdx, setReturnItemIdx] = useState(0);
+  const [returnQty, setReturnQty] = useState('');
+  const [returnReason, setReturnReason] = useState('');
+  const [returnErr, setReturnErr] = useState('');
+  const [savingReturn, setSavingReturn] = useState(false);
+
   const [customerId, setCustomerId] = useState('');
   const [warehouseId, setWarehouseId] = useState('');
   const [whStock, setWhStock] = useState<WarehouseStockRow[]>([]);
@@ -202,6 +209,55 @@ export function SalesInvoicesPage() {
     setInvoiceNotes('');
     setCreating(true);
     await handleSelectWarehouse(firstWh);
+  }
+
+  function openReturnModal(inv: UnifiedInvoiceRow) {
+    setReturnErr('');
+    setReturningInv(inv);
+    setReturnItemIdx(0);
+    setReturnQty(String(inv.items[0]?.quantity ?? ''));
+    setReturnReason('');
+  }
+
+  async function submitReturn() {
+    if (!returningInv) return;
+    const item = returningInv.items[returnItemIdx];
+    if (!item) return;
+
+    const qty = Number(returnQty);
+    if (!Number.isFinite(qty) || qty <= 0 || qty > item.quantity) {
+      setReturnErr(`أدخلي كمية مرتجع صحيحة لا تتجاوز ${item.quantity}`);
+      return;
+    }
+
+    const matchedWh =
+      warehouses.find((w) => w.name === item.warehouseName) ??
+      warehouses.find((w) => w.isActive);
+    const matchedProd = products.find((p) => p.name === item.productName);
+    if (!matchedWh || !matchedProd) {
+      setReturnErr('تعذر تحديد المخزن أو الصنف المرتبط بالمرتجع');
+      return;
+    }
+
+    try {
+      setSavingReturn(true);
+      setReturnErr('');
+      await inventoryService.postInvoiceReturn({
+        invoiceId: returningInv.id,
+        direction: returningInv.direction,
+        warehouseId: matchedWh.id,
+        productId: matchedProd.id,
+        qtyBase: qty,
+        unitPrice: item.unitPrice,
+        reason: returnReason || undefined,
+      });
+      setReturningInv(null);
+      await refresh();
+    } catch (err) {
+      setReturnErr(getErrMsg(err, 'تعذر تسجيل المرتجع'));
+    } finally {
+      setSavingReturn(false);
+    }
   }
 
   const chosenStock = whStock.find((s) => s.productId === lineProductId);
@@ -365,12 +421,15 @@ export function SalesInvoicesPage() {
               التاريخ: {selected.invoiceDate}
             </p>
           </div>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button variant="secondary" onClick={() => setPrintingInvoice(printableSelected)}>
               معاينة الطباعة
             </Button>
             <Button onClick={() => printInvoiceDocument(printableSelected)}>
               طباعة الفاتورة
+            </Button>
+            <Button variant="secondary" onClick={() => openReturnModal(selected)}>
+              {selected.direction === 'sale' ? 'مرتجع بيع' : 'مرتجع شراء'}
             </Button>
             <button
               type="button"
@@ -378,7 +437,9 @@ export function SalesInvoicesPage() {
               onClick={() => handleDeleteInvoice(selected)}
               className="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
             >
-              {deletingId === `${selected.direction}-${selected.id}` ? 'جارِ الحذف...' : 'حذف وإرجاع للمخزن'}
+              {deletingId === `${selected.direction}-${selected.id}`
+                ? 'جارِ الحذف...'
+                : 'حذف وإرجاع للمخزن'}
             </button>
           </div>
         </div>
@@ -540,12 +601,15 @@ export function SalesInvoicesPage() {
                   <td className="p-3">{inv.invoiceDate}</td>
                   <td className="p-3">{inv.grandTotal.toLocaleString('ar-EG')} ج.م</td>
                   <td className="p-3">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Button
                         variant="secondary"
                         onClick={() => printInvoiceDocument(toPrintableInvoice(inv))}
                       >
                         طباعة
+                      </Button>
+                      <Button variant="secondary" onClick={() => openReturnModal(inv)}>
+                        {inv.direction === 'sale' ? 'مرتجع بيع' : 'مرتجع شراء'}
                       </Button>
                       <button
                         type="button"
@@ -628,7 +692,9 @@ export function SalesInvoicesPage() {
                 </option>
                 {whStock.map((s) => (
                   <option key={s.productId} value={s.productId}>
-                    {s.productName} — المتاح: {s.quantity} {s.unit} (التكلفة: {s.averageCost} ج.م)
+                    {s.productName} — المتاح: {s.quantity} {s.unit}
+                    {s.packQuantity && s.packUnitName ? ` (${s.packQuantity} ${s.packUnitName})` : ''}
+                    {' '}(التكلفة: {s.averageCost} ج.م)
                   </option>
                 ))}
               </select>
@@ -752,6 +818,56 @@ export function SalesInvoicesPage() {
             <Button onClick={submitCreate} disabled={lines.length === 0}>
               اعتماد الفاتورة ({lines.length} أصناف)
             </Button>
+          </div>
+        </Modal>
+      )}
+
+      {returningInv && (
+        <Modal
+          title={returningInv.direction === 'sale' ? 'تسجيل مرتجع بيع' : 'تسجيل مرتجع شراء'}
+          onClose={() => setReturningInv(null)}
+        >
+          <div className="space-y-3 text-sm">
+            {returnErr && (
+              <p className="rounded bg-red-50 p-2 text-xs text-red-700">{returnErr}</p>
+            )}
+
+            <select
+              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+              value={returnItemIdx}
+              onChange={(e) => {
+                const idx = Number(e.target.value);
+                setReturnItemIdx(idx);
+                setReturnQty(String(returningInv.items[idx]?.quantity ?? ''));
+              }}
+            >
+              {returningInv.items.map((it, i) => (
+                <option key={i} value={i}>
+                  {it.productName} — المتاح في الفاتورة: {it.quantity}
+                </option>
+              ))}
+            </select>
+
+            <Input
+              placeholder="كمية المرتجع (بالوحدة الأساسية)"
+              value={returnQty}
+              onChange={(e) => setReturnQty(e.target.value)}
+            />
+
+            <Input
+              placeholder="سبب المرتجع (اختياري)"
+              value={returnReason}
+              onChange={(e) => setReturnReason(e.target.value)}
+            />
+
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setReturningInv(null)}>
+                إلغاء
+              </Button>
+              <Button onClick={submitReturn} disabled={savingReturn}>
+                {savingReturn ? 'جارِ الحفظ...' : 'تأكيد المرتجع'}
+              </Button>
+            </div>
           </div>
         </Modal>
       )}
