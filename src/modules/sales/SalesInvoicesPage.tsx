@@ -87,6 +87,7 @@ export function SalesInvoicesPage() {
   const [filterType, setFilterType] = useState<'all' | 'sale' | 'purchase'>('all');
   const [search, setSearch] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const [selected, setSelected] = useState<UnifiedInvoiceRow | null>(null);
   const [printingInvoice, setPrintingInvoice] = useState<PrintableInvoiceData | null>(null);
@@ -319,6 +320,35 @@ export function SalesInvoicesPage() {
     }
   }
 
+  const duplicateCountByNumber = invoices.reduce<Record<string, number>>((acc, inv) => {
+    acc[inv.invoiceNumber] = (acc[inv.invoiceNumber] ?? 0) + 1;
+    return acc;
+  }, {});
+
+  async function handleDeleteInvoice(inv: UnifiedInvoiceRow) {
+    const isDup = (duplicateCountByNumber[inv.invoiceNumber] ?? 0) > 1;
+    const msg = isDup
+      ? `الفاتورة ${inv.invoiceNumber} مكررة. هل أنتِ متأكدة من حذف هذه النسخة وإرجاع محتوياتها للمخزن؟`
+      : `هل أنتِ متأكدة من حذف الفاتورة ${inv.invoiceNumber} وإرجاع محتوياتها للمخزن؟`;
+
+    if (!window.confirm(msg)) return;
+
+    const key = `${inv.direction}-${inv.id}`;
+    try {
+      setDeletingId(key);
+      setErrorMsg('');
+      await inventoryService.deleteInvoice({ id: inv.id, direction: inv.direction });
+      if (selected?.id === inv.id && selected?.direction === inv.direction) {
+        setSelected(null);
+      }
+      await refresh();
+    } catch (err) {
+      setErrorMsg(getErrMsg(err, 'تعذر حذف الفاتورة وإرجاع المخزون'));
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
   if (selected) {
     const printableSelected = toPrintableInvoice(selected, invoiceNotes || undefined);
 
@@ -342,6 +372,14 @@ export function SalesInvoicesPage() {
             <Button onClick={() => printInvoiceDocument(printableSelected)}>
               طباعة الفاتورة
             </Button>
+            <button
+              type="button"
+              disabled={deletingId === `${selected.direction}-${selected.id}`}
+              onClick={() => handleDeleteInvoice(selected)}
+              className="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+            >
+              {deletingId === `${selected.direction}-${selected.id}` ? 'جارِ الحذف...' : 'حذف وإرجاع للمخزن'}
+            </button>
           </div>
         </div>
 
@@ -462,49 +500,66 @@ export function SalesInvoicesPage() {
               <th className="p-3">العميل / المورد</th>
               <th className="p-3">التاريخ</th>
               <th className="p-3">الإجمالي</th>
-              <th className="p-3">طباعة</th>
+              <th className="p-3">إجراءات</th>
             </tr>
           </thead>
           <tbody>
-            {filtered.map((inv) => (
-              <tr
-                key={`${inv.direction}-${inv.id}`}
-                onDoubleClick={() => setSelected(inv)}
-                className="cursor-pointer border-t border-slate-100 hover:bg-slate-50"
-              >
-                <td className="p-3 font-medium text-navy-800">
-                  <button
-                    type="button"
-                    onClick={() => setSelected(inv)}
-                    className="hover:underline"
-                  >
-                    {inv.invoiceNumber}
-                  </button>
-                </td>
-                <td className="p-3">
-                  <Badge tone={inv.direction === 'sale' ? 'success' : 'warning'}>
-                    {inv.direction === 'sale'
-                      ? inv.isDirect
-                        ? 'بيع مباشر'
-                        : 'فاتورة عميل'
-                      : inv.isDirect
-                        ? 'توريد مباشر'
-                        : 'فاتورة مورد'}
-                  </Badge>
-                </td>
-                <td className="p-3">{inv.partyName}</td>
-                <td className="p-3">{inv.invoiceDate}</td>
-                <td className="p-3">{inv.grandTotal.toLocaleString('ar-EG')} ج.م</td>
-                <td className="p-3">
-                  <Button
-                    variant="secondary"
-                    onClick={() => printInvoiceDocument(toPrintableInvoice(inv))}
-                  >
-                    طباعة
-                  </Button>
-                </td>
-              </tr>
-            ))}
+            {filtered.map((inv) => {
+              const rowKey = `${inv.direction}-${inv.id}`;
+              const isDup = (duplicateCountByNumber[inv.invoiceNumber] ?? 0) > 1;
+              return (
+                <tr
+                  key={rowKey}
+                  onDoubleClick={() => setSelected(inv)}
+                  className="cursor-pointer border-t border-slate-100 hover:bg-slate-50"
+                >
+                  <td className="p-3 font-medium text-navy-800">
+                    <button
+                      type="button"
+                      onClick={() => setSelected(inv)}
+                      className="hover:underline"
+                    >
+                      {inv.invoiceNumber}
+                    </button>
+                  </td>
+                  <td className="p-3">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge tone={inv.direction === 'sale' ? 'success' : 'warning'}>
+                        {inv.direction === 'sale'
+                          ? inv.isDirect
+                            ? 'بيع مباشر'
+                            : 'فاتورة عميل'
+                          : inv.isDirect
+                            ? 'توريد مباشر'
+                            : 'فاتورة مورد'}
+                      </Badge>
+                      {isDup && <Badge tone="warning">مكررة</Badge>}
+                    </div>
+                  </td>
+                  <td className="p-3">{inv.partyName}</td>
+                  <td className="p-3">{inv.invoiceDate}</td>
+                  <td className="p-3">{inv.grandTotal.toLocaleString('ar-EG')} ج.م</td>
+                  <td className="p-3">
+                    <div className="flex items-center gap-2">
+                      <Button
+                        variant="secondary"
+                        onClick={() => printInvoiceDocument(toPrintableInvoice(inv))}
+                      >
+                        طباعة
+                      </Button>
+                      <button
+                        type="button"
+                        disabled={deletingId === rowKey}
+                        onClick={() => handleDeleteInvoice(inv)}
+                        className="rounded-lg border border-red-200 px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+                      >
+                        {deletingId === rowKey ? 'جارِ الحذف...' : 'حذف'}
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
             {filtered.length === 0 && (
               <tr>
                 <td colSpan={6} className="p-4 text-center text-slate-400">

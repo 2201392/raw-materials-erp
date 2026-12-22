@@ -16,7 +16,7 @@ export interface ProductOption {
   defaultPrice?: number;
   packUnitId?: string;
   packUnitName?: string;
-  packsPerBaseUnit?: number; // مثال: 40 (يعني 40 كرتونة أو شيكارة = 1 طن)
+  packsPerBaseUnit?: number;
 }
 
 export interface WarehouseStockRow {
@@ -108,7 +108,7 @@ export interface SalesInvoiceMultiItemInput {
   product_id: string;
   qty: number;
   unit_price: number;
-  conversion_factor_to_base?: number; // اختياري: لتحويل الكرتونة/الشيكارة/الكيلو إلى طن
+  conversion_factor_to_base?: number;
 }
 
 function db() {
@@ -545,7 +545,6 @@ export const inventoryService = {
           ? item.conversion_factor_to_base
           : 1;
       const baseQty = item.qty * factor;
-      // الحفاظ على إجمالي السطر ثابتاً عند التحويل للوحدة الأساسية
       const adjustedUnitPrice = baseQty > 0 ? (item.qty * item.unit_price) / baseQty : item.unit_price;
       return {
         product_id: item.product_id,
@@ -559,6 +558,14 @@ export const inventoryService = {
       p_warehouse_id: input.warehouseId,
       p_items: rpcItems,
       p_paid_amount: input.paidAmount ?? 0,
+    });
+    if (error) throw error;
+  },
+
+  async deleteInvoice(input: { id: string; direction: 'sale' | 'purchase' }): Promise<void> {
+    const { error } = await db().rpc('delete_and_reverse_invoice', {
+      p_direction: input.direction,
+      p_invoice_id: input.id,
     });
     if (error) throw error;
   },
